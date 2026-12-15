@@ -1,93 +1,112 @@
-# CA3EAP T-Deck — Firmware Híbrido APRS (LoRa + APRS-IS)
+# CA3EAP T-Deck — Firmware APRS Híbrido (LoRa UHF + APRS-IS)
 
-Firmware experimental autónomo para **LilyGO T-Deck Plus** (ESP32-S3) orientado a operación portátil, móvil y estación base en **APRS**, integrando radio **LoRa SX1262 UHF**, pasarela **APRS-IS vía Wi-Fi**, navegación táctica con mapas offline multicapa, mensajería bidireccional persistente y configuración **Zero-Config** respaldada en NVS y MicroSD.
+Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 LoRa UHF, GPS, pantalla táctil, trackball y teclado QWERTY) acompañado de un **Estudio Web todo-en-uno** para flasheo por USB-C, configuración del equipo y descarga de mapas offline.
+
+- **Estudio Web (Flasheo USB-C + Config + Mapas SD):** [https://aguayoki.github.io/TDeck-APRS/](https://aguayoki.github.io/TDeck-APRS/)
+- **Releases y Binarios Unificados:** [https://github.com/aguayoki/TDeck-APRS/releases](https://github.com/aguayoki/TDeck-APRS/releases)
+
+---
+
+## Instalación y Puesta en Marcha Rápida (Sin Compilar)
+
+### Requisitos
+- **LilyGO T-Deck Plus** (versión UHF 433 MHz) y cable **USB-C de datos**.
+- **Navegador compatible:** Google Chrome, Brave o Microsoft Edge (requeridos para Web Serial API y acceso directo a MicroSD).
+- **Tarjeta MicroSD** formateada en **FAT32** *(opcional; el equipo también opera sin SD guardando ajustes en NVS)*.
+
+### Paso 1: Flashear el Firmware por USB-C
+1. Abre **[https://aguayoki.github.io/TDeck-APRS/](https://aguayoki.github.io/TDeck-APRS/)** y entra en la pestaña **3. USB Flash**.
+2. Deja seleccionado **"Descargar último Release desde GitHub"** (`aguayoki/TDeck-APRS`) y la dirección **`0x0 (Imagen Merged Completa)`**.
+3. Conecta el T-Deck por USB-C y pulsa **Conectar USB-C y Flashear Firmware**.
+4. Selecciona el puerto serie del ESP32-S3 (`USB JTAG/serial debug unit`) y espera a que finalice la escritura y el reinicio automático.
+   > **Nota:** Si el puerto no entra en modo programación automáticamente, apaga el T-Deck, mantén presionado el botón central del **Trackball** mientras lo enciendes, y vuelve a pulsar flashear.
+
+### Paso 2: Configurar el Equipo y Preparar Mapas Offline en la MicroSD
+1. Inserta la tarjeta MicroSD (FAT32) en tu computador.
+2. En **[https://aguayoki.github.io/TDeck-APRS/](https://aguayoki.github.io/TDeck-APRS/)**, pulsa **Seleccionar Carpeta Raíz MicroSD** y otorga permisos de lectura/escritura.
+3. En la pestaña **1. Equipo**, completa:
+   - **Indicativo / SSID Base** (ej. `CA3EAP-7`; el *Passcode* APRS-IS se calcula automáticamente).
+   - **Frecuencia LoRa UHF** (`433.775 MHz Chile/EU` por defecto) y **Potencia TX** (`10 dBm Eco` recomendada para ahorrar batería).
+   - **Ubicación Base:** ingresa tu **Grid Maidenhead** de 6 caracteres (ej. `FF46qn`) o haz doble clic sobre tu punto en el mapa interactivo.
+   - **Redes Wi-Fi** (hasta 3 perfiles) y **API Key de Thunderforest** *(opcional, habilita Thunderforest Atlas en OSM y variantes Outdoors/Cycle/Transport en Custom)*.
+4. Pulsa **Onboarding Rápido: Config + Pack Mapa 5km (Z10-Z13)**. Esto guarda `/config/tdeck.json` y descarga las teselas iniciales en formato nativo `RGB565` para usar el mapa sin depender de Wi-Fi.
+5. Inserta la MicroSD en el T-Deck y enciéndelo: el firmware importará `/config/tdeck.json` a su memoria NVS automáticamente.
+
+*(Si enciendes el T-Deck sin MicroSD, puedes configurar indicativo, ubicación, frecuencia y escanear redes Wi-Fi directamente desde **Menú → Configuración**).*
+
+---
 
 ## Características Principales
 
-### 1. Arquitectura Zero-Config y Sincronización Bidireccional
-* **Compilación lista para usar:** Prescinde de archivos privados de cabecera (`config.h`). El firmware compila directamente con valores neutros (`include/defaults.h`) y protege la transmisión RF/IS hasta que se configure un indicativo válido.
-* **Respaldo híbrido (`NVS ↔ /config/tdeck.json`):** Todos los ajustes realizados en el dispositivo se almacenan en la memoria NVS del ESP32-S3 y se respaldan automáticamente en `/config/tdeck.json` dentro de la MicroSD para sobrevivir reflasheos o migraciones de equipo.
-* **Configuración completa en el dispositivo:**
-  * **Dualidad Maidenhead ↔ Coordenadas:** Ingreso de ubicación manual tanto por *Grid Locator* (6 caracteres, p. ej. `FF46qn`) como por coordenadas decimales, con conversión bidireccional instantánea.
-  * **Selectores estrictos de radio UHF:** Frecuencias válidas para el módulo SX1262 del T-Deck (`433.775 MHz Chile/EU`, `433.900 MHz`, `432.500 MHz`, `434.855 MHz`), potencia TX escalonada (`10 dBm Eco` por defecto hasta `22 dBm`), *Path* APRS y servidor APRS-IS.
-  * **Escáner Wi-Fi integrado:** Búsqueda de redes cercanas desde **Menú → Configuración** con asignación directa a los 3 perfiles disponibles.
+- **Transporte Híbrido Inteligente:** Opera en modo **Solo RF (LoRa UHF)**, **Solo Internet (APRS-IS vía Wi-Fi)** o **Híbrido** con *SmartBeaconing* adaptable según velocidad y rumbo.
+- **4 Modos Operativos:**
+  - `CAMINAR`: Compás magnético/GPS y balizas peatonales.
+  - `BICICLETA`: Alternancia entre compás y velocímetro.
+  - `CONDUCIR`: Velocímetro digital de alto contraste y rumbo cardinal.
+  - `EST. FIJA`: Reloj UTC/Local, registro rápido de inicio de QSO y telemetría meteorológica local (`APRS Wx`).
+- **Mapa Táctico Offline (`320×240`):** Renderizado acelerado desde PSRAM con soporte para capas `/maps/osm`, `/maps/topo` y `/maps/custom`, descarga automática bajo demanda por Wi-Fi, flecha azul de rumbo propio y flecha roja direccional hacia el *Target* seleccionado.
+- **Mensajería APRS con Confirmación (ACK/REJ):** Bandeja de conversaciones persistente en MicroSD (`/messages/`) y acceso directo a bots (`CA2RXU-15`, `CA3EAP-12`, `SMSGTE`, `WXBOT`, `WHO-IS`, `ANSRVR`).
+- **Sincronización Bidireccional (`NVS ↔ /config/tdeck.json`):** Cualquier ajuste realizado en el T-Deck se respalda en la SD y puede editarse nuevamente desde la web.
 
-### 2. Transporte Híbrido y Modos Operativos
-* **Tres modos de transporte:** `HÍBRIDO` (LoRa + APRS-IS simultáneo), `SOLO RF` (LoRa UHF, BW 125 kHz, SF12) y `APRS-IS` (TCP con cálculo automático de passcode).
-* **Cuatro perfiles operativos:**
-  * **Caminar (`-7`):** Compás táctico + *SmartBeaconing* peatonal.
-  * **Bicicleta (`-8`):** Alternancia entre compás y velocímetro + *SmartBeaconing* ciclista.
-  * **Conducir (`-9`):** Velocímetro digital de alta visibilidad, rumbo cardinal y *SmartBeaconing* vehicular.
-  * **Estación Fija (`-10`):** Pantalla de *shack* con reloj UTC/Local, registro rápido de inicio de QSO y decodificación de balizas meteorológicas **APRS Weather (WX)** cercanas.
-* **Emergencia APRS SOS:** Activación con confirmación que cambia el símbolo a emergencia (`!`), emite alarma sonora I2S y transmite balizas cada 60 segundos por RF y APRS-IS.
+---
 
-### 3. Mensajería Bidireccional con Bandeja de Entrada
-* **Acceso directo global:** Tocar el indicador **`MSG` / `M:n`** en la barra superior abre la bandeja de conversaciones desde cualquier pantalla.
-* **Hilos persistentes en SD:** Agrupación por destinatario con contador de no leídos, almacenamiento en `/msgs/history.tsv`, borrado individual de conversaciones, gestión de reintentos y confirmación `ACK`.
-* **Acceso rápido a servicios y bots:** Selector integrado para **`CA2RXU-15`**, **`CA3EAP-12`**, **`SMSGTE`**, **`WXBOT`**, **`WHO-IS`**, **`ANSRVR`** o ingreso libre de indicativos.
+## Controles Físicos y Atajos de Teclado
 
-### 4. Visor Táctico y Asistente Web Todo-en-Uno (`sd_preparer.html`)
-* **Tres capas offline en MicroSD:** Soporte para **OpenStreetMap** (`/maps/osm`), **OpenTopoMap** (`/maps/topo`) y **Thunderforest Outdoors** (`/maps/custom` mediante API Key).
-* **Indicadores vectoriales en mapa:** Flecha **azul** de rumbo junto a la posición propia, flecha **roja** de dirección hacia el *Target* activo y pines interactivos de estaciones RX con acceso directo a *Chat* o *Target*.
-* **Estudio Web (`tools/sd_preparer.html`):** Herramienta autocontenida para Chrome, Brave y Edge con tres módulos:
-  1. **Equipo (`/config/tdeck.json` + `localStorage`):** Edición completa de parámetros, conversión Maidenhead/Mapa y botón de *Onboarding Rápido* (configuración + descarga inicial de 5 km).
-  2. **Mapas SD (`/maps/...`):** Auditoría por capa y zoom, vista previa `.rgb565` (`256×256` Big-Endian), borrado selectivo y descarga de teselas faltantes.
-  3. **USB Flash (Web Serial):** Flasheo directo de firmware `.bin` por USB-C (desde archivo local o *Releases* de GitHub) sin instalar PlatformIO.
+| Acción | Control / Tecla | Descripción |
+| :--- | :--- | :--- |
+| **Bloquear / Desbloquear** | **Clic Trackball (`1.5 s`)** | Bloquea pantalla táctil, teclado y trackball; muestra candado naranja arriba. |
+| **Capturar Pantalla** | **`P`** | Guarda captura `320×240` en `/screenshots/scr_XXXX.bmp` en la MicroSD. |
+| **Luz del Teclado** | **`Alt + B`** | Control nativo por hardware del coprocesador del teclado QWERTY. |
+| **Transmitir Baliza** | **`T`** | Envía inmediatamente una baliza de posición por los canales activos. |
+| **Registrar Inicio QSO** | **`Q`** o tocar reloj superior | Marca la hora UTC/Local de inicio de contacto en portada. |
+| **Cancelar Target** | **`X`** o tocar etiqueta `TGT` | Detiene el seguimiento activo hacia una estación objetivo. |
+| **Apagar Pantalla** | **`Z`** | Pone el panel TFT en reposo manteniendo activas las radios. |
+| **Navegación Rápida** | **`1`–`5`** / **`H` `L` `C` `M` `S`** | Cambia entre Portada, Estaciones, Chats, Mapa Táctico y Menú. |
+| **Controles en Mapa** | **`+`/`-`**, **`L`**, **`Espacio`** | Zoom in/out, cambiar capa (`OSM`/`TOPO`/`THUN`) y recentrar en GPS. |
 
-### 5. Ergonomía, Bloqueo Físico y Capturas de Pantalla
-* **Bloqueo de seguridad por Trackball:** Mantener presionado el clic central del trackball durante **1,5 segundos** bloquea la pantalla táctil, el trackball y el teclado QWERTY, mostrando un **candado naranja** junto al indicador `MSG` sin ocultar la hora local.
-* **Capturas de pantalla BMP:** Pulsar la tecla **`P`** (fuera de redacción de texto) guarda una captura en 24 bits dentro de `/screenshots/scr_XXXX.bmp` en la MicroSD.
-* **Iluminación del teclado:** Controlada localmente por el coprocesador del teclado mediante **`Alt + B`**.
+---
 
-## Estructura de Carpetas en MicroSD
+## Estructura del Repositorio
 
 ```text
-/
-├── config/
-│   └── tdeck.json                 # Respaldo y sincronización de configuración del equipo
-├── maps/
-│   ├── apikey.txt                 # (Opcional) API Key de Thunderforest
-│   ├── osm/{z}/{x}/{y}.rgb565     # Capa OpenStreetMap / Calles (256x256 RGB565 Big-Endian)
-│   ├── topo/{z}/{x}/{y}.rgb565    # Capa Topográfica / Relieve
-│   └── custom/{z}/{x}/{y}.rgb565  # Capa Thunderforest Outdoors
-├── msgs/
-│   └── history.tsv                # Historial persistente de mensajería APRS
-└── screenshots/
-    └── scr_0001.bmp               # Capturas de pantalla del dispositivo (tecla P)
+├── .github/workflows/
+│   ├── pages.yml               # Despliegue automático del Estudio Web a GitHub Pages
+│   └── release.yml             # Compilación y publicación de binarios merged en Releases
+├── include/
+│   ├── defaults.h              # Valores neutros por defecto (Zero-Config)
+│   ├── pin_config.h            # Mapa de pines hardware LilyGO T-Deck Plus
+│   ├── custom_characters.h     # Iconografía de símbolos APRS 16x14
+│   └── types.h                 # Estructuras globales de estado, estaciones y mensajes
+├── scripts/
+│   └── merge_bin.py            # Script post-build PlatformIO para generar imagen 0x0
+├── src/
+│   ├── main.cpp                # Inicialización, tareas FreeRTOS (Core 0/1) y bucle GPS
+│   ├── core/                   # ConfigManager (NVS/JSON), MessageStore y AudioManager
+│   ├── maps/                   # MapManager (lectura RGB565 y descarga HTTP de teselas)
+│   ├── radio/                  # TransportManager (SX1262 RadioLib + cliente APRS-IS)
+│   └── ui/                     # Interfaz modular (UIManager, UIInput y 5 vistas)
+└── tools/
+    └── sd_preparer.html        # Estudio Web todo-en-uno (Config + Mapas + Web Serial)
 ```
 
-## Controles y Atajos Rápidos
+---
 
-* **Trackball Hall (`GPIO 0`):**
-  * **Clic mantenido `1,5 s`:** Bloquear / Desbloquear pantalla y entradas.
-  * **Desplazamiento / Clic corto:** Navegar listas, mover el mapa táctico o abrir opciones de estación.
-* **Barra de Estado Superior (Táctil):**
-  * **Izquierda (`Indicativo + Símbolo`):** Regresar a la portada principal.
-  * **Indicador (`MSG` / `M:n`):** Abrir directamente la Bandeja de Mensajes.
-  * **Centro (`Hora Local`):** Registrar hora de inicio de QSO.
-* **Teclado Físico (en vistas de navegación):**
-  * `1` / `H`: Portada Principal | `2` / `L`: Lista de Estaciones | `3` / `C`: Bandeja de Chats | `4` / `M`: Mapa Táctico | `5` / `S`: Menú.
-  * `T`: Transmitir baliza inmediata | `W`: Alternar transporte (RF / IS / Híbrido) | `Q`: Marcar inicio QSO | `P`: Captura de pantalla BMP | `Z`: Apagar pantalla | `Alt + B`: Luz de teclado.
-  * En **Mapa Táctico**: `I`/`+` (Zoom In), `O`/`-` (Zoom Out), `L` (Cambiar capa OSM/Topo/Thunderforest), `Espacio` (Centrar en posición).
+## Compilación desde el Código Fuente (Desarrolladores)
 
-## Instalación y Uso
+Si deseas modificar el firmware localmente con **PlatformIO**:
 
-1. **Opción rápida (sin compilar):** Abre **`tools/sd_preparer.html`** en Chrome, Brave o Edge para flashear el binario `.bin` por USB-C y preparar tu MicroSD con configuración y mapas iniciales.
-2. **Compilación desde código fuente (PlatformIO):**
-   ```bash
-   git clone https://github.com/ca3eap/TDeck-APRS.git
-   cd TDeck-APRS
-   pio run --target upload
-   ```
-3. Al encender el equipo, configura tu indicativo y preferencias desde **Menú → 4. Configuración** o inserta la MicroSD preparada desde `sd_preparer.html`.
+```bash
+git clone [https://github.com/aguayoki/TDeck-APRS.git](https://github.com/aguayoki/TDeck-APRS.git)
+cd TDeck-APRS
+pio run
+```
+
+Al finalizar, PlatformIO ejecutará automáticamente `scripts/merge_bin.py` y dejará el binario listo para flashear en `0x0` dentro de `.pio/build/<entorno>/CA3EAP-TDeck-merged.bin`.
+
+---
 
 ## Roadmap
 
-* [x] Arquitectura dual-core FreeRTOS con exclusión mutua SPI (TFT + LoRa SX1262 + MicroSD).
-* [x] Modos operativos (Caminar, Bicicleta, Conducir, Estación Fija con clima APRS Wx y registro QSO).
-* [x] Bandeja de entrada de mensajería con historial en SD, borrado de hilos y acceso rápido a bots (`CA2RXU-15`, `CA3EAP-12`, `SMSGTE`, `WXBOT`, `WHO-IS`, `ANSRVR`).
-* [x] Arquitectura Zero-Config con respaldo `/config/tdeck.json`, dualidad Maidenhead/Coordenadas, escáner Wi-Fi y selectores UHF estrictos.
-* [x] Bloqueo físico por presión larga de trackball, flechas direccionales de rumbo/target en mapa, capturas BMP (`P`) y estudio web todo-en-uno (`tools/sd_preparer.html`).
-* [ ] **Grabación y exportación de rutas en vivo (`/routes/`):** Registro de tracks durante caminatas o conducción con exportación GPX/CSV hacia la MicroSD y visualización/descarga de teselas sobre el recorrido en `sd_preparer.html`.
-* [ ] **Cliente de correo Winlink (`WLNK-1`) sobre APRS:** Integración en la bandeja de mensajería con respaldo en `/winlink/` en MicroSD para listar, leer y redactar correos de emergencia sin conexión a Internet.
-* [ ] **Modo Digipeater / iGate portátil:** Repetición configurable `WIDE1-1` y pasarela bidireccional RF ↔ APRS-IS.
+- [ ] **Registro de Rutas en Vivo:** Grabación de recorridos GPS en PSRAM con exportación `.gpx` a `/routes/` en la MicroSD y visualización sobre el mapa web.
+- [ ] **Cliente Winlink (`WLNK-1`) sobre APRS:** Envío y recepción de correos electrónicos vía pasarela Winlink con almacenamiento local en `/winlink/`.
+- [ ] **Modo Digipeater / iGate:** Retransmisión configurable de tramas LoRa hacia APRS-IS cuando el equipo opera como estación fija con Wi-Fi.
