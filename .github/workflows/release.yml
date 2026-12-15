@@ -37,4 +37,6 @@ jobs:
           files: |
             CA3EAP-TDeck-${{ github.ref_name }}-merged.bin
             tools/sd_preparer.html
+          prerelease: false
+          make_latest: true
           generate_release_notes: true
