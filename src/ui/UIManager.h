@@ -1,0 +1,213 @@
+#pragma once
+#include "types.h"
+#include "core/MessageStore.h"
+#include "radio/TransportManager.h"
+#include "maps/MapManager.h"
+#include "core/ConfigManager.h"
+#include "core/AudioManager.h"
+#include <SPI.h>
+#include <TFT_eSPI.h>
+#include <freertos/semphr.h>
+
+struct TileCacheSlot {
+    int tx;
+    int ty;
+    uint8_t zoom;
+    MapLayer layer;
+    bool valid;
+    uint16_t* pixels;
+};
+
+struct MissingTileEntry {
+    uint8_t zoom;
+    MapLayer layer;
+    int tx;
+    int ty;
+    uint32_t retryAfterMs;
+};
+
+struct VisibleMapPin {
+    int16_t sx;
+    int16_t sy;
+    char callsign[12];
+};
+
+enum SettingRowId : uint8_t {
+    SET_CALLSIGN = 0,
+    SET_AUTO_SSID,
+    SET_SYM_WALK,
+    SET_SYM_BIKE,
+    SET_SYM_DRIVE,
+    SET_SYM_FIXED,
+    SET_COMMENT,
+    SET_POS_MODE,
+    SET_MAN_GRID,
+    SET_MAN_LAT,
+    SET_MAN_LON,
+    SET_MAN_ALT,
+    SET_COPY_GPS,
+    SET_TRANSPORT,
+    SET_LORA,
+    SET_LORA_FREQ,
+    SET_LORA_POWER,
+    SET_APRS_PATH,
+    SET_APRS_SERVER,
+    SET_WIFI_EN,
+    SET_WIFI_SCAN,
+    SET_W1_SSID,
+    SET_W1_PASS,
+    SET_W2_SSID,
+    SET_W2_PASS,
+    SET_W3_SSID,
+    SET_W3_PASS,
+    SET_MAP_LAYER,
+    SET_MAP_API_KEY,
+    SET_SMART_BCN,
+    SET_SOUND_ALERT,
+    SET_SCR_TIMEOUT,
+    SET_SCR_BRIGHT,
+    SET_GPS_BAUD,
+    SET_UTC_OFFSET,
+    SET_SD_SYNC,
+    SET_TOTAL_COUNT
+};
+
+class UIManager {
+public:
+    static const char* const kQuickBots[6];
+    static constexpr int kQuickBotCount = 6;
+
+    bool begin(SemaphoreHandle_t spiMutex, SystemState* state,
+               MessageStore* store, TransportManager* transport,
+               MapManager* maps, ConfigManager* config, AudioManager* audio);
+    void update();
+    void wakeScreen();
+    void sleepScreenNow();
+    void applyBacklight();
+    void captureScreenshotToSd();
+    void drawBootStatus(const char* stepText, uint8_t progressPct, uint16_t accentColor = TFT_CYAN);
+    SPIClass& getSpi() { return _tft.getSPIinstance(); }
+
+private:
+    TFT_eSPI _tft;
+    TFT_eSprite _canvas = TFT_eSprite(&_tft);
+    bool _useCanvas = false;
+
+    SemaphoreHandle_t _spiMutex = nullptr;
+    SystemState* _state = nullptr;
+    MessageStore* _store = nullptr;
+    TransportManager* _transport = nullptr;
+    MapManager* _maps = nullptr;
+    ConfigManager* _config = nullptr;
+    AudioManager* _audio = nullptr;
+
+    ActiveView _currentView = ActiveView::MAIN_TRACKER;
+
+    bool _screenAsleep = false;
+    uint32_t _lastActivityMs = 0;
+
+    uint8_t _mapZoom = 14;
+    int32_t _mapPanX = 0;
+    int32_t _mapPanY = 0;
+    TileCacheSlot _tileCache[4];
+    MissingTileEntry _missingTiles[8];
+    VisibleMapPin _visiblePins[24];
+    uint8_t _visiblePinCount = 0;
+    char _selectedMapCallsign[12] = "";
+
+    int _prevTbUp = HIGH;
+    int _prevTbDown = HIGH;
+    int _prevTbLeft = HIGH;
+    int _prevTbRight = HIGH;
+    int _prevTbClick = HIGH;
+
+    int _menuRow = 0;
+    int _homeRxIdx = 0;
+    int _selectedStationIdx = 0;
+    StationFilter _stationFilter = StationFilter::ALL;
+    bool _stationActionModal = false;
+    uint8_t _stationActionOption = 0;
+    StationInfo _modalStation{};
+
+    bool _sosConfirmModal = false;
+    uint8_t _sosConfirmOption = 0;
+
+    bool _wifiScanModal = false;
+    char _scannedSsids[6][33];
+    int _scannedCount = 0;
+    int _wifiScanRow = 0;
+    uint8_t _wifiTargetSlot = 0;
+
+    int _inboxRow = 0;
+    bool _newChatModal = false;
+    int _newChatBotIdx = 0;
+    char _chatPeer[12] = "SMSGTE";
+    String _peerEditBuf = "";
+    bool _editingPeer = false;
+    int _chatScrollOffset = 0;
+    String _composeText = "";
+
+    int _settingsRow = 0;
+    bool _editingSetting = false;
+    String _settingEditBuf = "";
+
+    char _statusToast[36] = "";
+    uint32_t _toastUntilMs = 0;
+
+    bool _needsFullRedraw = true;
+    uint32_t _lastRenderMs = 0;
+
+    void activateSosMode();
+    void deactivateSosMode();
+    void scanNearbyWifiNetworks();
+
+    void registerActivity();
+    void showToast(const char* msg);
+    void formatDistance(float km, char* out, size_t len);
+    const char* headingToCardinal(float deg);
+    const char* getOperatingModeName(OperatingMode m);
+    void cycleOperatingMode(int delta);
+    void recordQsoStartTime();
+    void clearQsoStartTime();
+    void openStationModal(const StationInfo& st);
+    void executeStationModalAction(uint8_t option);
+    void openMapCenteredOn(const StationInfo& st);
+    void setNavigationTarget(const StationInfo& st);
+    void clearNavigationTarget();
+    void openChatInbox();
+    void selectChatPeer(const char* peer);
+    void sendCurrentMessage();
+    void cycleSettingValue(int delta);
+    void startEditingPeer();
+    void commitEditingPeer();
+    void startEditingSetting();
+    void commitEditingSetting();
+
+    size_t getFilteredStationCount();
+    bool getFilteredStation(size_t filteredIdx, StationInfo& out);
+
+    void pollKeyboard();
+    void pollTrackball();
+    void pollTouch();
+    void handleCharInput(char c);
+
+    uint16_t* getCachedTile(MapLayer layer, uint8_t zoom, int tx, int ty);
+    void clearTileAndMissingCache();
+    void drawChevronArrow(TFT_eSprite& gfx, int cx, int cy, float bearingDeg,
+                          int radius, uint16_t fillCol, uint16_t outlineCol);
+    void drawAprsSymbol(TFT_eSPI& gfx, int x, int y, char sym);
+    void drawTopBar(TFT_eSprite& gfx);
+    void drawBottomButtons(TFT_eSprite& gfx, const char* b1, const char* b2, const char* b3, uint16_t b2Color);
+    void drawStationActionModal(TFT_eSprite& gfx);
+    void drawSosConfirmModal(TFT_eSprite& gfx);
+    void drawNewChatModal(TFT_eSprite& gfx);
+    void drawWifiScanModal(TFT_eSprite& gfx);
+    void drawMainTrackerView(TFT_eSprite& gfx);
+    void drawFixedShackArea(TFT_eSprite& gfx);
+    void drawMenuView(TFT_eSprite& gfx);
+    void drawStationListView(TFT_eSprite& gfx);
+    void drawChatInboxView(TFT_eSprite& gfx);
+    void drawMessagingView(TFT_eSprite& gfx);
+    void drawTacticalMapView(TFT_eSprite& gfx);
+    void drawSettingsView(TFT_eSprite& gfx);
+};

@@ -1,0 +1,532 @@
+#include "ConfigManager.h"
+#include "defaults.h"
+#include <Preferences.h>
+#include <SD.h>
+#include <cstring>
+#include <cctype>
+#include <cmath>
+
+static Preferences prefs;
+
+static const float kLoRaFreqValues[ConfigManager::kLoRaFreqCount] = {
+    433.775f,
+    433.900f,
+    432.500f,
+    434.855f
+};
+
+static const char* kLoRaFreqLabels[ConfigManager::kLoRaFreqCount] = {
+    "433.775 Chile/EU",
+    "433.900 UHF Alt1",
+    "432.500 UHF Sat",
+    "434.855 UHF Alt2"
+};
+
+static const int8_t kLoRaPowerValues[ConfigManager::kLoRaPowerCount] = {
+    10,
+    14,
+    17,
+    22
+};
+
+static const char* kLoRaPowerLabels[ConfigManager::kLoRaPowerCount] = {
+    "10 dBm (Eco)",
+    "14 dBm (Medio)",
+    "17 dBm (Alto)",
+    "22 dBm (Max)"
+};
+
+static const char* kAprsPathValues[ConfigManager::kAprsPathCount] = {
+    "WIDE1-1,WIDE2-1",
+    "WIDE1-1",
+    "WIDE2-1",
+    ""
+};
+
+static const char* kAprsPathLabels[ConfigManager::kAprsPathCount] = {
+    "WIDE1-1,WIDE2-1",
+    "WIDE1-1",
+    "WIDE2-1",
+    "DIRECTO"
+};
+
+static const char* kAprsIsServers[ConfigManager::kAprsServerCount] = {
+    "rotate.aprs2.net",
+    "southamerica.aprs2.net",
+    "noam.aprs2.net",
+    "euro.aprs2.net"
+};
+
+float ConfigManager::getLoRaFreqMhz(uint8_t idx) {
+    return kLoRaFreqValues[idx % kLoRaFreqCount];
+}
+
+const char* ConfigManager::getLoRaFreqLabel(uint8_t idx) {
+    return kLoRaFreqLabels[idx % kLoRaFreqCount];
+}
+
+int8_t ConfigManager::getLoRaPowerDbm(uint8_t idx) {
+    return kLoRaPowerValues[idx % kLoRaPowerCount];
+}
+
+const char* ConfigManager::getLoRaPowerLabel(uint8_t idx) {
+    return kLoRaPowerLabels[idx % kLoRaPowerCount];
+}
+
+const char* ConfigManager::getAprsPath(uint8_t idx) {
+    return kAprsPathValues[idx % kAprsPathCount];
+}
+
+const char* ConfigManager::getAprsPathLabel(uint8_t idx) {
+    return kAprsPathLabels[idx % kAprsPathCount];
+}
+
+const char* ConfigManager::getAprsIsServer(uint8_t idx) {
+    return kAprsIsServers[idx % kAprsServerCount];
+}
+
+bool ConfigManager::isUnconfiguredCallsign(const SystemState& state) {
+    return (strlen(state.baseCallsign) < 3) ||
+           (strncasecmp(state.baseCallsign, "N0CALL", 6) == 0);
+}
+
+uint16_t ConfigManager::computeAprsPasscode(const char* callsign) {
+    char base[12];
+    int j = 0;
+    for (int i = 0; callsign[i] != '\0' && callsign[i] != '-' && j < 10; i++) {
+        base[j++] = (char)toupper(callsign[i]);
+    }
+    base[j] = '\0';
+
+    uint16_t hash = 0x73e2;
+    for (int i = 0; i < j; i += 2) {
+        hash ^= ((uint16_t)base[i] << 8);
+        if (i + 1 < j) {
+            hash ^= (uint16_t)base[i + 1];
+        }
+    }
+    return hash & 0x7FFF;
+}
+
+void ConfigManager::latLonToMaidenhead(double lat, double lon, char* out7) {
+    double adjLon = constrain(lon, -179.9999, 179.9999) + 180.0;
+    double adjLat = constrain(lat, -89.9999, 89.9999) + 90.0;
+    out7[0] = 'A' + (int)(adjLon / 20.0);
+    out7[1] = 'A' + (int)(adjLat / 10.0);
+    out7[2] = '0' + (int)(fmod(adjLon, 20.0) / 2.0);
+    out7[3] = '0' + (int)(fmod(adjLat, 10.0));
+    out7[4] = 'a' + (int)((adjLon - floor(adjLon / 2.0) * 2.0) * 12.0);
+    out7[5] = 'a' + (int)((adjLat - floor(adjLat)) * 24.0);
+    out7[6] = '\0';
+}
+
+bool ConfigManager::maidenheadToLatLon(const char* grid, double& outLat, double& outLon) {
+    if (!grid) return false;
+    size_t len = strlen(grid);
+    if (len != 4 && len != 6) return false;
+
+    char c0 = (char)toupper(grid[0]);
+    char c1 = (char)toupper(grid[1]);
+    char c2 = grid[2];
+    char c3 = grid[3];
+    if (c0 < 'A' || c0 > 'R' || c1 < 'A' || c1 > 'R') return false;
+    if (c2 < '0' || c2 > '9' || c3 < '0' || c3 > '9') return false;
+
+    double lon = (c0 - 'A') * 20.0 + (c2 - '0') * 2.0;
+    double lat = (c1 - 'A') * 10.0 + (c3 - '0') * 1.0;
+
+    if (len == 6) {
+        char c4 = (char)toupper(grid[4]);
+        char c5 = (char)toupper(grid[5]);
+        if (c4 < 'A' || c4 > 'X' || c5 < 'A' || c5 > 'X') return false;
+        lon += (c4 - 'A') * (2.0 / 24.0) + (1.0 / 24.0);
+        lat += (c5 - 'A') * (1.0 / 24.0) + (1.0 / 48.0);
+    } else {
+        lon += 1.0;
+        lat += 0.5;
+    }
+
+    outLon = lon - 180.0;
+    outLat = lat - 90.0;
+    return true;
+}
+
+void ConfigManager::applyOperatingMode(SystemState& state) {
+    uint8_t mIdx = (uint8_t)state.operatingMode;
+    if (mIdx > 3) mIdx = 0;
+
+    state.activeSymbol = state.sosActive ? '!' : state.modeSymbols[mIdx];
+
+    if (!state.autoSsidByMode) {
+        strncpy(state.activeCallsign, state.baseCallsign, sizeof(state.activeCallsign) - 1);
+        state.activeCallsign[sizeof(state.activeCallsign) - 1] = '\0';
+    } else {
+        char root[12];
+        strncpy(root, state.baseCallsign, sizeof(root) - 1);
+        root[sizeof(root) - 1] = '\0';
+        char* dash = strchr(root, '-');
+        if (dash) *dash = '\0';
+
+        const uint8_t ssids[4] = {7, 8, 9, 10};
+        snprintf(state.activeCallsign, sizeof(state.activeCallsign), "%s-%u", root, ssids[mIdx]);
+    }
+
+    state.aprsPasscode = computeAprsPasscode(state.activeCallsign);
+}
+
+void ConfigManager::bindSd(SemaphoreHandle_t spiMutex, bool sdMounted) {
+    _spiMutex = spiMutex;
+    _sdMounted = sdMounted;
+}
+
+void ConfigManager::load(SystemState& state) {
+    prefs.begin("3eap_deck", true);
+
+    state.transportMode    = (TransportMode)prefs.getUChar("tmode", (uint8_t)TransportMode::AUTO_HYBRID);
+    state.operatingMode    = (OperatingMode)prefs.getUChar("op_mode", (uint8_t)OperatingMode::WALK);
+    state.positionMode     = (PositionMode)prefs.getUChar("pos_mode", (uint8_t)PositionMode::AUTO_PRIO);
+    state.soundAlertMode   = (SoundAlertMode)prefs.getUChar("snd_al", (uint8_t)SoundAlertMode::ALL);
+    state.mapLayer         = (MapLayer)prefs.getUChar("map_lyr", (uint8_t)MapLayer::OSM);
+    state.loraEnabled      = prefs.getBool("lora_on", true);
+    state.wifiEnabled      = prefs.getBool("wifi_on", true);
+    state.smartBeaconing   = prefs.getBool("smart_bcn", true);
+    state.autoSsidByMode   = prefs.getBool("auto_ssid", false);
+    state.screenTimeoutSec = prefs.getUChar("scr_to", 60);
+    state.screenBrightness = prefs.getUChar("scr_br", 80);
+    state.gpsBaudMode      = prefs.getUChar("gps_bm", 0);
+    state.utcOffsetHours   = prefs.getChar("utc_off", LOCAL_UTC_OFFSET_HOURS);
+
+    state.loraFreqIdx      = prefs.getUChar("l_freq", 0) % kLoRaFreqCount;
+    state.loraPowerIdx     = prefs.getUChar("l_pwr", 0) % kLoRaPowerCount;
+    state.aprsPathIdx      = prefs.getUChar("a_path", 0) % kAprsPathCount;
+    state.aprsIsServerIdx  = prefs.getUChar("a_srv", 0) % kAprsServerCount;
+
+    state.modeSymbols[0]   = (char)prefs.getUChar("sym_wlk", (uint8_t)'[');
+    state.modeSymbols[1]   = (char)prefs.getUChar("sym_bik", (uint8_t)'b');
+    state.modeSymbols[2]   = (char)prefs.getUChar("sym_drv", (uint8_t)'>');
+    state.modeSymbols[3]   = (char)prefs.getUChar("sym_fix", (uint8_t)'-');
+
+    state.manualLat        = prefs.getDouble("man_lat", DEFAULT_MANUAL_LAT);
+    state.manualLon        = prefs.getDouble("man_lon", DEFAULT_MANUAL_LON);
+    state.manualAltM       = prefs.getFloat("man_alt", DEFAULT_MANUAL_ALT_M);
+    latLonToMaidenhead(state.manualLat, state.manualLon, state.manualGrid);
+
+    state.hasLastGps       = prefs.getBool("has_lgps", false);
+    state.lastGpsLat       = prefs.getDouble("lgps_lat", state.manualLat);
+    state.lastGpsLon       = prefs.getDouble("lgps_lon", state.manualLon);
+    state.lastGpsAltM      = prefs.getFloat("lgps_alt", state.manualAltM);
+
+    String call = prefs.getString("callsign", DEFAULT_CALLSIGN);
+    if (call.length() == 0) call = DEFAULT_CALLSIGN;
+    strncpy(state.baseCallsign, call.c_str(), sizeof(state.baseCallsign) - 1);
+    state.baseCallsign[sizeof(state.baseCallsign) - 1] = '\0';
+
+    String cmt = prefs.getString("comment", DEFAULT_APRS_COMMENT);
+    if (cmt.length() == 0) cmt = DEFAULT_APRS_COMMENT;
+    strncpy(state.aprsComment, cmt.c_str(), sizeof(state.aprsComment) - 1);
+    state.aprsComment[sizeof(state.aprsComment) - 1] = '\0';
+
+    String mkey = prefs.getString("map_key", "");
+    mkey.trim();
+    strncpy(state.mapApiKey, mkey.c_str(), sizeof(state.mapApiKey) - 1);
+    state.mapApiKey[sizeof(state.mapApiKey) - 1] = '\0';
+
+    String w1s = prefs.getString("w1_ssid", "");
+    String w1p = prefs.getString("w1_pass", "");
+    String w2s = prefs.getString("w2_ssid", "");
+    String w2p = prefs.getString("w2_pass", "");
+    String w3s = prefs.getString("w3_ssid", "");
+    String w3p = prefs.getString("w3_pass", "");
+
+    strncpy(state.wifiSsids[0], w1s.c_str(), 32); state.wifiSsids[0][32] = '\0';
+    strncpy(state.wifiPasses[0], w1p.c_str(), 32); state.wifiPasses[0][32] = '\0';
+    strncpy(state.wifiSsids[1], w2s.c_str(), 32); state.wifiSsids[1][32] = '\0';
+    strncpy(state.wifiPasses[1], w2p.c_str(), 32); state.wifiPasses[1][32] = '\0';
+    strncpy(state.wifiSsids[2], w3s.c_str(), 32); state.wifiSsids[2][32] = '\0';
+    strncpy(state.wifiPasses[2], w3p.c_str(), 32); state.wifiPasses[2][32] = '\0';
+
+    prefs.end();
+    applyOperatingMode(state);
+}
+
+void ConfigManager::save(const SystemState& state) {
+    prefs.begin("3eap_deck", false);
+
+    prefs.putUChar("tmode", (uint8_t)state.transportMode);
+    prefs.putUChar("op_mode", (uint8_t)state.operatingMode);
+    prefs.putUChar("pos_mode", (uint8_t)state.positionMode);
+    prefs.putUChar("snd_al", (uint8_t)state.soundAlertMode);
+    prefs.putUChar("map_lyr", (uint8_t)state.mapLayer);
+    prefs.putBool("lora_on", state.loraEnabled);
+    prefs.putBool("wifi_on", state.wifiEnabled);
+    prefs.putBool("smart_bcn", state.smartBeaconing);
+    prefs.putBool("auto_ssid", state.autoSsidByMode);
+    prefs.putUChar("scr_to", state.screenTimeoutSec);
+    prefs.putUChar("scr_br", state.screenBrightness);
+    prefs.putUChar("gps_bm", state.gpsBaudMode);
+    prefs.putChar("utc_off", state.utcOffsetHours);
+
+    prefs.putUChar("l_freq", state.loraFreqIdx % kLoRaFreqCount);
+    prefs.putUChar("l_pwr", state.loraPowerIdx % kLoRaPowerCount);
+    prefs.putUChar("a_path", state.aprsPathIdx % kAprsPathCount);
+    prefs.putUChar("a_srv", state.aprsIsServerIdx % kAprsServerCount);
+
+    prefs.putUChar("sym_wlk", (uint8_t)state.modeSymbols[0]);
+    prefs.putUChar("sym_bik", (uint8_t)state.modeSymbols[1]);
+    prefs.putUChar("sym_drv", (uint8_t)state.modeSymbols[2]);
+    prefs.putUChar("sym_fix", (uint8_t)state.modeSymbols[3]);
+
+    prefs.putDouble("man_lat", state.manualLat);
+    prefs.putDouble("man_lon", state.manualLon);
+    prefs.putFloat("man_alt", state.manualAltM);
+
+    prefs.putBool("has_lgps", state.hasLastGps);
+    prefs.putDouble("lgps_lat", state.lastGpsLat);
+    prefs.putDouble("lgps_lon", state.lastGpsLon);
+    prefs.putFloat("lgps_alt", state.lastGpsAltM);
+
+    prefs.putString("callsign", state.baseCallsign);
+    prefs.putString("comment", state.aprsComment);
+    prefs.putString("map_key", state.mapApiKey);
+
+    prefs.putString("w1_ssid", state.wifiSsids[0]);
+    prefs.putString("w1_pass", state.wifiPasses[0]);
+    prefs.putString("w2_ssid", state.wifiSsids[1]);
+    prefs.putString("w2_pass", state.wifiPasses[1]);
+    prefs.putString("w3_ssid", state.wifiSsids[2]);
+    prefs.putString("w3_pass", state.wifiPasses[2]);
+
+    prefs.end();
+
+    // Respaldo automático en MicroSD para sobrevivir reflasheos o cambios de equipo
+    if (_sdMounted) {
+        exportToSd(state);
+    }
+}
+
+void ConfigManager::writeJsonEscaped(Print& out, const char* str) {
+    out.print('"');
+    for (size_t i = 0; str[i] != '\0'; i++) {
+        char c = str[i];
+        if (c == '"' || c == '\\') {
+            out.print('\\');
+            out.print(c);
+        } else if (c >= 32) {
+            out.print(c);
+        }
+    }
+    out.print('"');
+}
+
+bool ConfigManager::exportToSd(const SystemState& state) {
+    if (!_sdMounted || !_spiMutex) return false;
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(300)) != pdTRUE) return false;
+
+    if (!SD.exists("/config")) {
+        SD.mkdir("/config");
+    }
+
+    File f = SD.open("/config/tdeck.json", FILE_WRITE);
+    bool ok = false;
+    if (f) {
+        f.println("{");
+        f.println("  \"importFromWeb\": false,");
+        f.print("  \"callsign\": "); writeJsonEscaped(f, state.baseCallsign); f.println(",");
+        f.printf("  \"autoSsidByMode\": %s,\n", state.autoSsidByMode ? "true" : "false");
+        f.print("  \"comment\": "); writeJsonEscaped(f, state.aprsComment); f.println(",");
+        f.printf("  \"positionMode\": %u,\n", (unsigned)state.positionMode);
+        f.printf("  \"manualLat\": %.6f,\n", state.manualLat);
+        f.printf("  \"manualLon\": %.6f,\n", state.manualLon);
+        f.printf("  \"manualAltM\": %.1f,\n", state.manualAltM);
+        f.print("  \"manualGrid\": "); writeJsonEscaped(f, state.manualGrid); f.println(",");
+        f.printf("  \"transportMode\": %u,\n", (unsigned)state.transportMode);
+        f.printf("  \"loraFreqIdx\": %u,\n", (unsigned)state.loraFreqIdx);
+        f.printf("  \"loraPowerIdx\": %u,\n", (unsigned)state.loraPowerIdx);
+        f.printf("  \"aprsPathIdx\": %u,\n", (unsigned)state.aprsPathIdx);
+        f.printf("  \"aprsIsServerIdx\": %u,\n", (unsigned)state.aprsIsServerIdx);
+        f.printf("  \"smartBeaconing\": %s,\n", state.smartBeaconing ? "true" : "false");
+        f.printf("  \"soundAlertMode\": %u,\n", (unsigned)state.soundAlertMode);
+        f.printf("  \"screenTimeoutSec\": %u,\n", (unsigned)state.screenTimeoutSec);
+        f.printf("  \"screenBrightness\": %u,\n", (unsigned)state.screenBrightness);
+        f.printf("  \"gpsBaudMode\": %u,\n", (unsigned)state.gpsBaudMode);
+        f.printf("  \"utcOffsetHours\": %d,\n", (int)state.utcOffsetHours);
+        f.printf("  \"mapLayer\": %u,\n", (unsigned)state.mapLayer);
+        f.print("  \"mapApiKey\": "); writeJsonEscaped(f, state.mapApiKey); f.println(",");
+        f.print("  \"wifi1Ssid\": "); writeJsonEscaped(f, state.wifiSsids[0]); f.println(",");
+        f.print("  \"wifi1Pass\": "); writeJsonEscaped(f, state.wifiPasses[0]); f.println(",");
+        f.print("  \"wifi2Ssid\": "); writeJsonEscaped(f, state.wifiSsids[1]); f.println(",");
+        f.print("  \"wifi2Pass\": "); writeJsonEscaped(f, state.wifiPasses[1]); f.println(",");
+        f.print("  \"wifi3Ssid\": "); writeJsonEscaped(f, state.wifiSsids[2]); f.println(",");
+        f.print("  \"wifi3Pass\": "); writeJsonEscaped(f, state.wifiPasses[2]); f.println();
+        f.println("}");
+        f.close();
+        ok = true;
+    }
+
+    xSemaphoreGive(_spiMutex);
+    return ok;
+}
+
+bool ConfigManager::parseJsonString(const String& json, const char* key, char* out, size_t maxLen) {
+    String pat = String("\"") + key + "\"";
+    int kPos = json.indexOf(pat);
+    if (kPos < 0) return false;
+    int colon = json.indexOf(':', kPos + pat.length());
+    if (colon < 0) return false;
+    int q1 = json.indexOf('"', colon + 1);
+    if (q1 < 0) return false;
+
+    size_t j = 0;
+    for (int i = q1 + 1; i < (int)json.length(); i++) {
+        char c = json.charAt(i);
+        if (c == '\\' && i + 1 < (int)json.length()) {
+            i++;
+            c = json.charAt(i);
+        } else if (c == '"') {
+            out[j] = '\0';
+            return true;
+        }
+        if (j + 1 < maxLen) {
+            out[j++] = c;
+        }
+    }
+    return false;
+}
+
+bool ConfigManager::parseJsonDouble(const String& json, const char* key, double& out) {
+    String pat = String("\"") + key + "\"";
+    int kPos = json.indexOf(pat);
+    if (kPos < 0) return false;
+    int colon = json.indexOf(':', kPos + pat.length());
+    if (colon < 0) return false;
+    int start = colon + 1;
+    while (start < (int)json.length() && isspace(json.charAt(start))) start++;
+    int end = start;
+    while (end < (int)json.length() && (isdigit(json.charAt(end)) || json.charAt(end) == '-' || json.charAt(end) == '.')) end++;
+    if (end <= start) return false;
+    out = json.substring(start, end).toDouble();
+    return true;
+}
+
+bool ConfigManager::parseJsonInt(const String& json, const char* key, int& out) {
+    double v = 0.0;
+    if (!parseJsonDouble(json, key, v)) return false;
+    out = (int)round(v);
+    return true;
+}
+
+bool ConfigManager::parseJsonBool(const String& json, const char* key, bool& out) {
+    String pat = String("\"") + key + "\"";
+    int kPos = json.indexOf(pat);
+    if (kPos < 0) return false;
+    int colon = json.indexOf(':', kPos + pat.length());
+    if (colon < 0) return false;
+    String tail = json.substring(colon + 1, min((int)json.length(), colon + 12));
+    tail.trim();
+    if (tail.startsWith("true")) { out = true; return true; }
+    if (tail.startsWith("false")) { out = false; return true; }
+    return false;
+}
+
+bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
+    if (!_sdMounted || !_spiMutex) return false;
+
+    String json = "";
+    bool fileExists = false;
+
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(300)) == pdTRUE) {
+        if (SD.exists("/config/tdeck.json")) {
+            File f = SD.open("/config/tdeck.json", FILE_READ);
+            if (f) {
+                json = f.readString();
+                f.close();
+                fileExists = (json.length() > 10);
+            }
+        }
+        // Fallback de API Key desde /maps/apikey.txt si está vacía
+        if (strlen(state.mapApiKey) == 0 && SD.exists("/maps/apikey.txt")) {
+            File kf = SD.open("/maps/apikey.txt", FILE_READ);
+            if (kf) {
+                String k = kf.readStringUntil('\n');
+                k.trim();
+                strncpy(state.mapApiKey, k.c_str(), sizeof(state.mapApiKey) - 1);
+                state.mapApiKey[sizeof(state.mapApiKey) - 1] = '\0';
+                kf.close();
+            }
+        }
+        xSemaphoreGive(_spiMutex);
+    }
+
+    if (!fileExists) {
+        // Primera vez con esta SD: respaldar configuración actual de NVS hacia la SD
+        exportToSd(state);
+        return false;
+    }
+
+    bool importFlag = false;
+    parseJsonBool(json, "importFromWeb", importFlag);
+
+    // Importar si la web marcó "importFromWeb": true, si se pidió manualmente o si el T-Deck está sin configurar
+    if (!forceImportFromSd && !importFlag && !isUnconfiguredCallsign(state)) {
+        return false;
+    }
+
+    char buf[48];
+    double dVal = 0.0;
+    int iVal = 0;
+    bool bVal = false;
+
+    if (parseJsonString(json, "callsign", buf, sizeof(state.baseCallsign)) && strlen(buf) > 0) {
+        strncpy(state.baseCallsign, buf, sizeof(state.baseCallsign) - 1);
+        for (size_t i = 0; state.baseCallsign[i]; i++) state.baseCallsign[i] = (char)toupper(state.baseCallsign[i]);
+    }
+    if (parseJsonBool(json, "autoSsidByMode", bVal)) state.autoSsidByMode = bVal;
+    if (parseJsonString(json, "comment", buf, sizeof(state.aprsComment))) {
+        strncpy(state.aprsComment, buf, sizeof(state.aprsComment) - 1);
+    }
+    if (parseJsonInt(json, "positionMode", iVal)) state.positionMode = (PositionMode)(constrain(iVal, 0, 2));
+    if (parseJsonDouble(json, "manualLat", dVal) && dVal >= -90.0 && dVal <= 90.0) state.manualLat = dVal;
+    if (parseJsonDouble(json, "manualLon", dVal) && dVal >= -180.0 && dVal <= 180.0) state.manualLon = dVal;
+    if (parseJsonDouble(json, "manualAltM", dVal)) state.manualAltM = (float)dVal;
+
+    if (parseJsonString(json, "manualGrid", buf, sizeof(state.manualGrid)) && strlen(buf) >= 4) {
+        double gLat = 0.0, gLon = 0.0;
+        if (maidenheadToLatLon(buf, gLat, gLon)) {
+            strncpy(state.manualGrid, buf, sizeof(state.manualGrid) - 1);
+            // Si no venían lat/lon explícitos distintos, sincronizar
+            if (!parseJsonDouble(json, "manualLat", dVal)) {
+                state.manualLat = gLat;
+                state.manualLon = gLon;
+            }
+        }
+    }
+    latLonToMaidenhead(state.manualLat, state.manualLon, state.manualGrid);
+
+    if (parseJsonInt(json, "transportMode", iVal)) state.transportMode = (TransportMode)(constrain(iVal, 0, 2));
+    if (parseJsonInt(json, "loraFreqIdx", iVal)) state.loraFreqIdx = (uint8_t)constrain(iVal, 0, kLoRaFreqCount - 1);
+    if (parseJsonInt(json, "loraPowerIdx", iVal)) state.loraPowerIdx = (uint8_t)constrain(iVal, 0, kLoRaPowerCount - 1);
+    if (parseJsonInt(json, "aprsPathIdx", iVal)) state.aprsPathIdx = (uint8_t)constrain(iVal, 0, kAprsPathCount - 1);
+    if (parseJsonInt(json, "aprsIsServerIdx", iVal)) state.aprsIsServerIdx = (uint8_t)constrain(iVal, 0, kAprsServerCount - 1);
+    if (parseJsonBool(json, "smartBeaconing", bVal)) state.smartBeaconing = bVal;
+    if (parseJsonInt(json, "soundAlertMode", iVal)) state.soundAlertMode = (SoundAlertMode)(constrain(iVal, 0, 2));
+    if (parseJsonInt(json, "screenTimeoutSec", iVal)) state.screenTimeoutSec = (uint8_t)iVal;
+    if (parseJsonInt(json, "screenBrightness", iVal)) state.screenBrightness = (uint8_t)constrain(iVal, 10, 100);
+    if (parseJsonInt(json, "gpsBaudMode", iVal)) state.gpsBaudMode = (uint8_t)constrain(iVal, 0, 2);
+    if (parseJsonInt(json, "utcOffsetHours", iVal)) state.utcOffsetHours = (int8_t)constrain(iVal, -12, 14);
+    if (parseJsonInt(json, "mapLayer", iVal)) state.mapLayer = (MapLayer)(constrain(iVal, 0, 2));
+
+    if (parseJsonString(json, "mapApiKey", buf, sizeof(state.mapApiKey))) {
+        strncpy(state.mapApiKey, buf, sizeof(state.mapApiKey) - 1);
+    }
+    if (parseJsonString(json, "wifi1Ssid", buf, 33)) strncpy(state.wifiSsids[0], buf, 32);
+    if (parseJsonString(json, "wifi1Pass", buf, 33)) strncpy(state.wifiPasses[0], buf, 32);
+    if (parseJsonString(json, "wifi2Ssid", buf, 33)) strncpy(state.wifiSsids[1], buf, 32);
+    if (parseJsonString(json, "wifi2Pass", buf, 33)) strncpy(state.wifiPasses[1], buf, 32);
+    if (parseJsonString(json, "wifi3Ssid", buf, 33)) strncpy(state.wifiSsids[2], buf, 32);
+    if (parseJsonString(json, "wifi3Pass", buf, 33)) strncpy(state.wifiPasses[2], buf, 32);
+
+    applyOperatingMode(state);
+    state.radioConfigDirty = true;
+    save(state); // Guarda en NVS y limpia importFromWeb -> false en tdeck.json
+    return true;
+}

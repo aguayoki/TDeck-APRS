@@ -1,0 +1,40 @@
+name: Build & Release Firmware
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar PlatformIO
+        run: pip install -U platformio
+
+      - name: Compilar y unificar firmware
+        run: pio run
+
+      - name: Preparar binario con etiqueta de version
+        run: |
+          MERGED_SRC=$(find .pio/build -name "CA3EAP-TDeck-merged.bin" | head -n 1)
+          cp "$MERGED_SRC" "CA3EAP-TDeck-${{ github.ref_name }}-merged.bin"
+
+      - name: Publicar GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            CA3EAP-TDeck-${{ github.ref_name }}-merged.bin
+            tools/sd_preparer.html
+          generate_release_notes: true

@@ -1,0 +1,658 @@
+#include "UIManager.h"
+#include "pin_config.h"
+#include "defaults.h"
+#include "custom_characters.h"
+#include <SD.h>
+#include <cmath>
+
+const char* const UIManager::kQuickBots[6] = {
+    "CA2RXU-15",
+    "CA3EAP-12",
+    "SMSGTE",
+    "WXBOT",
+    "WHO-IS",
+    "ANSRVR"
+};
+
+bool UIManager::begin(SemaphoreHandle_t spiMutex, SystemState* state,
+                      MessageStore* store, TransportManager* transport,
+                      MapManager* maps, ConfigManager* config, AudioManager* audio) {
+    _spiMutex = spiMutex;
+    _state = state;
+    _store = store;
+    _transport = transport;
+    _maps = maps;
+    _config = config;
+    _audio = audio;
+
+    memset(_tileCache, 0, sizeof(_tileCache));
+    memset(_missingTiles, 0, sizeof(_missingTiles));
+
+    pinMode(TRACKBALL_UP, INPUT_PULLUP);
+    pinMode(TRACKBALL_DOWN, INPUT_PULLUP);
+    pinMode(TRACKBALL_LEFT, INPUT_PULLUP);
+    pinMode(TRACKBALL_RIGHT, INPUT_PULLUP);
+    pinMode(TRACKBALL_CLICK, INPUT_PULLUP);
+
+    _prevTbUp = digitalRead(TRACKBALL_UP);
+    _prevTbDown = digitalRead(TRACKBALL_DOWN);
+    _prevTbLeft = digitalRead(TRACKBALL_LEFT);
+    _prevTbRight = digitalRead(TRACKBALL_RIGHT);
+    _prevTbClick = digitalRead(TRACKBALL_CLICK);
+
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+        _tft.init();
+        _tft.setRotation(1);
+        _tft.setSwapBytes(true);
+        _tft.fillScreen(TFT_BLACK);
+        xSemaphoreGive(_spiMutex);
+    }
+
+    ledcSetup(0, 5000, 8);
+    ledcAttachPin(TFT_BL_PIN, 0);
+    applyBacklight();
+
+    drawBootStatus("Reservando memoria PSRAM...", 15, TFT_CYAN);
+
+    for (int i = 0; i < 4; i++) {
+        _tileCache[i].tx = -1;
+        _tileCache[i].ty = -1;
+        _tileCache[i].pixels = (uint16_t*)ps_malloc(256 * 256 * sizeof(uint16_t));
+    }
+
+    _canvas.setColorDepth(16);
+    _useCanvas = (_canvas.createSprite(320, 240) != nullptr);
+    if (_useCanvas) {
+        _canvas.setSwapBytes(true);
+        _canvas.fillSprite(TFT_BLACK);
+    }
+
+    _state->deviceLocked = false;
+    _lastActivityMs = millis();
+    return true;
+}
+
+void UIManager::drawBootStatus(const char* stepText, uint8_t progressPct, uint16_t accentColor) {
+    if (!_state) return;
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(200)) != pdTRUE) return;
+
+    static bool headerDrawn = false;
+    if (!headerDrawn || progressPct <= 15) {
+        _tft.fillScreen(TFT_BLACK);
+        _tft.drawRoundRect(6, 6, 308, 228, 8, TFT_DARKCYAN);
+
+        _tft.setTextDatum(MC_DATUM);
+        _tft.setTextSize(3);
+        _tft.setTextColor(TFT_CYAN, TFT_BLACK);
+        _tft.drawString("CA3EAP T-Deck", 160, 46);
+
+        _tft.setTextSize(1);
+        _tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+        _tft.drawString("3eap.cl  |  APRS LoRa + APRS-IS", 160, 72);
+
+        int callW = (int)strlen(_state->activeCallsign) * 12;
+        int totalW = callW + 6 + 16;
+        int startX = 160 - (totalW / 2);
+
+        _tft.setTextDatum(TL_DATUM);
+        _tft.setTextSize(2);
+        _tft.setTextColor(TFT_WHITE, TFT_BLACK);
+        _tft.setCursor(startX, 96);
+        _tft.print(_state->activeCallsign);
+        drawAprsSymbol(_tft, startX + callW + 6, 97, _state->activeSymbol);
+
+        _tft.setTextDatum(MC_DATUM);
+        _tft.setTextSize(1);
+        _tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
+        char bootSub[48];
+        snprintf(bootSub, sizeof(bootSub), "%.3f MHz  |  LilyGO T-Deck Plus",
+                 _config->getLoRaFreqMhz(_state->loraFreqIdx));
+        _tft.drawString(bootSub, 160, 216);
+        headerDrawn = true;
+    }
+
+    int barX = 30, barY = 142, barW = 260, barH = 14;
+    _tft.drawRoundRect(barX, barY, barW, barH, 3, TFT_WHITE);
+    int fillW = map(constrain(progressPct, 0, 100), 0, 100, 0, barW - 4);
+    if (fillW > 0) {
+        _tft.fillRect(barX + 2, barY + 2, fillW, barH - 4, accentColor);
+    }
+
+    _tft.fillRect(16, 166, 288, 20, TFT_BLACK);
+    _tft.setTextDatum(MC_DATUM);
+    _tft.setTextSize(1);
+    _tft.setTextColor(accentColor, TFT_BLACK);
+    _tft.drawString(stepText, 160, 175);
+    _tft.setTextDatum(TL_DATUM);
+
+    xSemaphoreGive(_spiMutex);
+}
+
+void UIManager::captureScreenshotToSd() {
+    if (!_state->sdMounted || !_spiMutex || !_useCanvas) {
+        showToast("Requiere MicroSD para captura");
+        return;
+    }
+
+    uint16_t* rawBuf = (uint16_t*)_canvas.getPointer();
+    if (!rawBuf) return;
+
+    char savedName[24] = "";
+    bool ok = false;
+
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+        if (!SD.exists("/screenshots")) {
+            SD.mkdir("/screenshots");
+        }
+
+        char filePath[40];
+        uint16_t idx = 1;
+        while (idx < 999) {
+            snprintf(filePath, sizeof(filePath), "/screenshots/scr_%04u.bmp", idx);
+            if (!SD.exists(filePath)) break;
+            idx++;
+        }
+
+        File f = SD.open(filePath, FILE_WRITE);
+        if (f) {
+            const uint32_t w = 320;
+            const uint32_t h = 240;
+            const uint32_t imgBytes = w * h * 3;
+            const uint32_t fileSize = 54 + imgBytes;
+
+            uint8_t hdr[54] = {0};
+            hdr[0] = 'B'; hdr[1] = 'M';
+            hdr[2] = fileSize & 0xFF; hdr[3] = (fileSize >> 8) & 0xFF;
+            hdr[4] = (fileSize >> 16) & 0xFF; hdr[5] = (fileSize >> 24) & 0xFF;
+            hdr[10] = 54;
+            hdr[14] = 40;
+            hdr[18] = w & 0xFF; hdr[19] = (w >> 8) & 0xFF;
+            hdr[22] = h & 0xFF; hdr[23] = (h >> 8) & 0xFF;
+            hdr[26] = 1;
+            hdr[28] = 24;
+            hdr[34] = imgBytes & 0xFF; hdr[35] = (imgBytes >> 8) & 0xFF;
+            hdr[36] = (imgBytes >> 16) & 0xFF; hdr[37] = (imgBytes >> 24) & 0xFF;
+            f.write(hdr, 54);
+
+            uint8_t rowBgr[320 * 3];
+            for (int y = (int)h - 1; y >= 0; y--) {
+                const uint16_t* line = &rawBuf[y * w];
+                for (uint32_t x = 0; x < w; x++) {
+                    uint16_t be = line[x];
+                    uint16_t rgb565 = (be >> 8) | (be << 8);
+                    uint8_t r = ((rgb565 >> 11) & 0x1F) * 255 / 31;
+                    uint8_t g = ((rgb565 >> 5) & 0x3F) * 255 / 63;
+                    uint8_t b = (rgb565 & 0x1F) * 255 / 31;
+                    rowBgr[x * 3 + 0] = b;
+                    rowBgr[x * 3 + 1] = g;
+                    rowBgr[x * 3 + 2] = r;
+                }
+                f.write(rowBgr, sizeof(rowBgr));
+            }
+            f.close();
+            snprintf(savedName, sizeof(savedName), "scr_%04u.bmp", idx);
+            ok = true;
+        }
+        xSemaphoreGive(_spiMutex);
+    }
+
+    if (ok) {
+        if (_audio) _audio->play(TonePattern::TX_CLICK);
+        char toast[36];
+        snprintf(toast, sizeof(toast), "Captura: %s", savedName);
+        showToast(toast);
+    } else {
+        showToast("Error al guardar captura");
+    }
+}
+
+void UIManager::activateSosMode() {
+    if (_config->isUnconfiguredCallsign(*_state)) {
+        _sosConfirmModal = false;
+        showToast("Configura tu indicativo primero");
+        return;
+    }
+    _state->sosActive = true;
+    _sosConfirmModal = false;
+    _config->applyOperatingMode(*_state);
+    wakeScreen();
+    if (_audio) _audio->play(TonePattern::SOS_ALARM);
+    _transport->sendPositionBeacon(true, nullptr);
+    _currentView = ActiveView::MAIN_TRACKER;
+    showToast("EMERGENCIA SOS ACTIVADA");
+}
+
+void UIManager::deactivateSosMode() {
+    _state->sosActive = false;
+    _sosConfirmModal = false;
+    _config->applyOperatingMode(*_state);
+    _transport->sendPositionBeacon(true, "EMERGENCY CANCELLED - ALL OK");
+    if (_audio) _audio->play(TonePattern::TX_CLICK);
+    showToast("SOS CANCELADO - NORMALIZADO");
+}
+
+void UIManager::applyBacklight() {
+    if (_screenAsleep) {
+        ledcWrite(0, 0);
+    } else {
+        uint8_t duty = map(constrain(_state->screenBrightness, 10, 100), 0, 100, 0, 255);
+        ledcWrite(0, duty);
+    }
+}
+
+void UIManager::sleepScreenNow() {
+    if (_screenAsleep) return;
+    _screenAsleep = true;
+    applyBacklight();
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+        _tft.writecommand(0x28);
+        xSemaphoreGive(_spiMutex);
+    }
+}
+
+void UIManager::wakeScreen() {
+    _lastActivityMs = millis();
+    if (_screenAsleep) {
+        _screenAsleep = false;
+        if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+            _tft.writecommand(0x29);
+            xSemaphoreGive(_spiMutex);
+        }
+        applyBacklight();
+        _needsFullRedraw = true;
+    }
+}
+
+void UIManager::registerActivity() {
+    _lastActivityMs = millis();
+}
+
+void UIManager::showToast(const char* msg) {
+    strncpy(_statusToast, msg, sizeof(_statusToast) - 1);
+    _statusToast[sizeof(_statusToast) - 1] = '\0';
+    _toastUntilMs = millis() + 2000;
+    _needsFullRedraw = true;
+}
+
+void UIManager::formatDistance(float km, char* out, size_t len) {
+    if (km < 0.0f || km > 20000.0f) {
+        snprintf(out, len, "---");
+    } else if (km < 10.0f) {
+        snprintf(out, len, "%.2fkm", km);
+    } else if (km < 100.0f) {
+        snprintf(out, len, "%.1fkm", km);
+    } else if (km < 1000.0f) {
+        snprintf(out, len, "%.0fkm", km);
+    } else {
+        snprintf(out, len, "%.1fk", km / 1000.0f);
+    }
+}
+
+const char* UIManager::headingToCardinal(float deg) {
+    static const char* dirs[8] = {"N", "NE", "E", "SE", "S", "SO", "O", "NO"};
+    int idx = (int)floor((fmod(deg + 360.0f, 360.0f) + 22.5f) / 45.0f) & 7;
+    return dirs[idx];
+}
+
+const char* UIManager::getOperatingModeName(OperatingMode m) {
+    switch (m) {
+        case OperatingMode::WALK:  return "CAMINAR";
+        case OperatingMode::BIKE:  return "BICICLETA";
+        case OperatingMode::DRIVE: return "CONDUCIR";
+        case OperatingMode::FIXED: return "EST. FIJA";
+        default:                   return "CAMINAR";
+    }
+}
+
+void UIManager::cycleOperatingMode(int delta) {
+    int next = ((int)_state->operatingMode + delta + 4) % 4;
+    _state->operatingMode = (OperatingMode)next;
+    _config->applyOperatingMode(*_state);
+    _config->save(*_state);
+
+    char msg[32];
+    snprintf(msg, sizeof(msg), "Modo: %s", getOperatingModeName(_state->operatingMode));
+    showToast(msg);
+}
+
+void UIManager::update() {
+    pollKeyboard();
+    pollTrackball();
+    pollTouch();
+
+    if (_state->hasNewIncomingMsg) {
+        _state->hasNewIncomingMsg = false;
+        if (_currentView == ActiveView::MESSAGING) {
+            uint16_t cleared = _store->markPeerRead(_chatPeer);
+            if (_state->unreadMessages >= cleared) _state->unreadMessages -= cleared;
+            else _state->unreadMessages = 0;
+        }
+        _needsFullRedraw = true;
+    }
+
+    if (_state->mapTileUpdated) {
+        _state->mapTileUpdated = false;
+        clearTileAndMissingCache();
+        if (_currentView == ActiveView::TACTICAL_MAP) {
+            _needsFullRedraw = true;
+        }
+    }
+
+    _state->mapViewActive = (_currentView == ActiveView::TACTICAL_MAP);
+
+    uint32_t now = millis();
+
+    if (!_screenAsleep && !_state->externalPower && !_state->sosActive && _state->screenTimeoutSec > 0) {
+        if ((now - _lastActivityMs) >= ((uint32_t)_state->screenTimeoutSec * 1000UL)) {
+            sleepScreenNow();
+            return;
+        }
+    }
+
+    if (_screenAsleep) return;
+
+    if (!_needsFullRedraw && (now - _lastRenderMs < 1000)) return;
+    _lastRenderMs = now;
+
+    if (!_useCanvas) return;
+
+    uint16_t* rawBuf = (uint16_t*)_canvas.getPointer();
+    if (rawBuf) {
+        memset(rawBuf, 0, 320 * 240 * sizeof(uint16_t));
+    } else {
+        _canvas.fillSprite(TFT_BLACK);
+    }
+
+    drawTopBar(_canvas);
+
+    switch (_currentView) {
+        case ActiveView::MAIN_TRACKER: drawMainTrackerView(_canvas); break;
+        case ActiveView::MENU_SCREEN:  drawMenuView(_canvas); break;
+        case ActiveView::STATION_LIST: drawStationListView(_canvas); break;
+        case ActiveView::CHAT_INBOX:   drawChatInboxView(_canvas); break;
+        case ActiveView::MESSAGING:    drawMessagingView(_canvas); break;
+        case ActiveView::TACTICAL_MAP: drawTacticalMapView(_canvas); break;
+        case ActiveView::SETTINGS:     drawSettingsView(_canvas); break;
+    }
+
+    if (now < _toastUntilMs && _statusToast[0] != '\0') {
+        _canvas.fillRoundRect(36, 104, 248, 28, 6, TFT_NAVY);
+        _canvas.drawRoundRect(36, 104, 248, 28, 6, TFT_CYAN);
+        _canvas.setTextDatum(MC_DATUM);
+        _canvas.setTextSize(1);
+        _canvas.setTextColor(TFT_WHITE, TFT_NAVY);
+        _canvas.drawString(_statusToast, 160, 118);
+        _canvas.setTextDatum(TL_DATUM);
+    }
+
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+        _canvas.pushSprite(0, 0);
+        _needsFullRedraw = false;
+        xSemaphoreGive(_spiMutex);
+    }
+}
+
+void UIManager::drawAprsSymbol(TFT_eSPI& gfx, int x, int y, char sym) {
+    if (sym == '!') {
+        gfx.fillTriangle(x + 8, y, x + 1, y + 13, x + 15, y + 13, TFT_RED);
+        gfx.setTextDatum(MC_DATUM);
+        gfx.setTextSize(1);
+        gfx.setTextColor(TFT_WHITE, TFT_RED);
+        gfx.drawString("!", x + 8, y + 9);
+        gfx.setTextDatum(TL_DATUM);
+        return;
+    }
+
+    const unsigned char* bmp = runnerSymbol;
+    uint16_t color = TFT_GREEN;
+
+    switch (sym) {
+        case '[': bmp = runnerSymbol;              color = TFT_GREEN;   break;
+        case '>': bmp = carSymbol;                 color = TFT_CYAN;    break;
+        case '-': bmp = houseSymbol;               color = TFT_YELLOW;  break;
+        case 'j': bmp = jeepSymbol;                color = TFT_CYAN;    break;
+        case 'b': bmp = bikeSymbol;                color = TFT_GREEN;   break;
+        case '<': bmp = motorcycleSymbol;          color = TFT_ORANGE;  break;
+        case 's': bmp = shipSymbol;                color = TFT_CYAN;    break;
+        case 'u': bmp = truck18Symbol;             color = TFT_YELLOW;  break;
+        case 'R': bmp = recreationalVehicleSymbol; color = TFT_YELLOW;  break;
+        case 'v': bmp = vanSymbol;                 color = TFT_CYAN;    break;
+        case 'S': bmp = carsateliteSymbol;         color = TFT_MAGENTA; break;
+        case ';': bmp = tentSymbol;                color = TFT_GREEN;   break;
+        case 'k': bmp = truckSymbol;               color = TFT_YELLOW;  break;
+        case 'C': bmp = canoeSymbol;               color = TFT_CYAN;    break;
+        case 'a': bmp = ambulanceSymbol;           color = TFT_RED;     break;
+        case 'Y': bmp = yatchSymbol;               color = TFT_CYAN;    break;
+        case 'O': bmp = baloonSymbol;              color = TFT_MAGENTA; break;
+        case '^':
+        case '\'': bmp = aircraftSymbol;           color = TFT_WHITE;   break;
+        case '=': bmp = trainSymbol;               color = TFT_YELLOW;  break;
+        case 'y': bmp = yagiSymbol;                color = TFT_CYAN;    break;
+        case 'U': bmp = busSymbol;                 color = TFT_YELLOW;  break;
+        case 'p': bmp = dogSymbol;                 color = TFT_ORANGE;  break;
+        default:  bmp = runnerSymbol;              color = TFT_GREEN;   break;
+    }
+
+    gfx.drawBitmap(x, y, bmp, 16, 14, color);
+}
+
+void UIManager::drawTopBar(TFT_eSprite& gfx) {
+    gfx.setTextSize(1);
+
+    gfx.setTextDatum(TL_DATUM);
+    bool unconf = _config->isUnconfiguredCallsign(*_state);
+    gfx.setTextColor((_state->sosActive || unconf) ? TFT_RED : TFT_WHITE, TFT_BLACK);
+    gfx.setCursor(3, 8);
+    gfx.print(_state->activeCallsign);
+
+    int callW = (int)strlen(_state->activeCallsign) * 6;
+    int symX = 3 + callW + 2;
+    drawAprsSymbol(gfx, symX, 5, _state->activeSymbol);
+
+    int msgX = symX + 18;
+    int msgW = 24;
+    if (_state->unreadMessages > 0) {
+        msgW = 28;
+        gfx.fillRoundRect(msgX, 5, msgW, 14, 2, TFT_RED);
+        gfx.setTextDatum(MC_DATUM);
+        gfx.setTextColor(TFT_WHITE, TFT_RED);
+        char mBuf[8];
+        snprintf(mBuf, sizeof(mBuf), "M:%u", _state->unreadMessages);
+        gfx.drawString(mBuf, msgX + (msgW / 2), 12);
+    } else {
+        gfx.drawRoundRect(msgX, 5, msgW, 14, 2, TFT_DARKGREY);
+        gfx.setTextDatum(MC_DATUM);
+        gfx.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+        gfx.drawString("MSG", msgX + (msgW / 2), 12);
+    }
+
+    if (_state->deviceLocked) {
+        int lockX = msgX + msgW + 4;
+        gfx.drawRoundRect(lockX + 2, 5, 6, 6, 3, TFT_ORANGE);
+        gfx.fillRoundRect(lockX, 9, 10, 9, 2, TFT_ORANGE);
+        gfx.fillRect(lockX + 4, 12, 2, 3, TFT_BLACK);
+    }
+
+    gfx.setTextDatum(MC_DATUM);
+    if (_state->qsoActive) {
+        gfx.drawRoundRect(138, 4, 44, 15, 3, TFT_CYAN);
+    }
+    gfx.setTextColor(_state->qsoActive ? TFT_CYAN : TFT_YELLOW, TFT_BLACK);
+    gfx.drawString(_state->localTimeStr, 160, 12);
+    gfx.setTextDatum(TL_DATUM);
+
+    int wx = 247;
+    int satDigits = (_state->satellites >= 10) ? 2 : 1;
+    int satTextW = satDigits * 6;
+    int satTextX = wx - 4 - satTextW;
+    int satDotX = satTextX - 5;
+
+    bool nmeaActive = (millis() - _state->lastNmeaMs) < 2500 && _state->nmeaSentences > 0;
+    uint16_t posDotCol = _state->gpsValid ? TFT_GREEN :
+                         (_state->hasValidPosition ? TFT_CYAN :
+                         (nmeaActive ? TFT_YELLOW : TFT_RED));
+    gfx.fillCircle(satDotX, 12, 3, posDotCol);
+    gfx.setTextColor(TFT_WHITE, TFT_BLACK);
+    gfx.setCursor(satTextX, 8);
+    gfx.printf("%d", _state->satellites);
+
+    if (!_state->wifiEnabled) {
+        gfx.setTextColor(TFT_DARKGREY, TFT_BLACK);
+        gfx.setCursor(wx, 8);
+        gfx.print("W:OFF");
+    } else if (!_state->wifiConnected) {
+        gfx.setTextColor(TFT_YELLOW, TFT_BLACK);
+        gfx.setCursor(wx + 6, 8);
+        gfx.print("W..");
+    } else {
+        int bars = (_state->wifiRssi > -60) ? 3 : (_state->wifiRssi > -75) ? 2 : 1;
+        for (int b = 0; b < 3; b++) {
+            int bh = 4 + b * 3;
+            gfx.fillRect(wx + 3 + b * 4, 16 - bh, 3, bh, (b < bars) ? TFT_CYAN : TFT_DARKGREY);
+        }
+        gfx.setTextColor(_state->aprsIsConnected ? TFT_CYAN : TFT_LIGHTGREY, TFT_BLACK);
+        gfx.setCursor(wx + 16, 8);
+        gfx.print(_state->aprsIsConnected ? "IS" : "W");
+    }
+
+    int bx = 281, by = 5, bw = 34, bh = 14;
+    gfx.drawRect(bx, by, bw, bh, TFT_WHITE);
+    gfx.fillRect(bx + bw, by + 4, 2, 6, TFT_WHITE);
+
+    uint16_t batCol = _state->externalPower ? TFT_CYAN :
+                      (_state->batteryPct > 25 ? 0x03E0 : TFT_RED);
+    int fillW = map(constrain(_state->batteryPct, 0, 100), 0, 100, 0, bw - 4);
+    if (fillW > 0) {
+        gfx.fillRect(bx + 2, by + 2, fillW, bh - 4, batCol);
+    }
+
+    char batStr[10];
+    snprintf(batStr, sizeof(batStr), "%d%%%s", _state->batteryPct, _state->externalPower ? "+" : "");
+    gfx.setTextDatum(MC_DATUM);
+    gfx.setTextColor(TFT_WHITE);
+    gfx.drawString(batStr, bx + bw / 2, by + bh / 2);
+    gfx.setTextDatum(TL_DATUM);
+
+    gfx.drawFastHLine(0, 23, 320, _state->sosActive ? TFT_RED : (_state->deviceLocked ? TFT_ORANGE : TFT_DARKCYAN));
+}
+
+void UIManager::drawBottomButtons(TFT_eSprite& gfx, const char* b1, const char* b2, const char* b3, uint16_t b2Color) {
+    gfx.fillRoundRect(4, 208, 100, 28, 5, 0x5AEB);
+    gfx.fillRoundRect(110, 208, 100, 28, 5, b2Color);
+    gfx.fillRoundRect(216, 208, 100, 28, 5, 0x5AEB);
+
+    gfx.setTextDatum(MC_DATUM);
+    gfx.setTextSize(2);
+    gfx.setTextColor(TFT_WHITE, 0x5AEB);
+    gfx.drawString(b1, 54, 222);
+    gfx.setTextColor(TFT_WHITE, b2Color);
+    gfx.drawString(b2, 160, 222);
+    gfx.setTextColor(TFT_WHITE, 0x5AEB);
+    gfx.drawString(b3, 266, 222);
+    gfx.setTextDatum(TL_DATUM);
+}
+
+void UIManager::drawStationActionModal(TFT_eSprite& gfx) {
+    gfx.fillRoundRect(10, 74, 300, 88, 8, 0x18E3);
+    gfx.drawRoundRect(10, 74, 300, 88, 8, TFT_YELLOW);
+
+    gfx.setTextDatum(MC_DATUM);
+    gfx.setTextSize(2);
+    gfx.setTextColor(TFT_YELLOW, 0x18E3);
+    gfx.drawString(_modalStation.callsign, 160, 91);
+
+    const char* optLabels[3] = {"MENSAJE", "TARGET", "MAPA"};
+    uint16_t activeCols[3] = {0x03E0, TFT_DARKCYAN, TFT_PURPLE};
+
+    for (int i = 0; i < 3; i++) {
+        int bx = 16 + i * 98;
+        uint16_t col = (_stationActionOption == i) ? activeCols[i] : TFT_DARKGREY;
+        gfx.fillRoundRect(bx, 112, 92, 40, 5, col);
+        if (_stationActionOption == i) {
+            gfx.drawRoundRect(bx, 112, 92, 40, 5, TFT_WHITE);
+        }
+        gfx.setTextSize(1);
+        gfx.setTextColor(TFT_WHITE, col);
+        gfx.drawString(optLabels[i], bx + 46, 132);
+    }
+    gfx.setTextDatum(TL_DATUM);
+}
+
+void UIManager::drawSosConfirmModal(TFT_eSprite& gfx) {
+    gfx.fillRoundRect(12, 54, 296, 122, 8, 0x2000);
+    gfx.drawRoundRect(12, 54, 296, 122, 8, TFT_RED);
+
+    gfx.setTextDatum(MC_DATUM);
+    gfx.setTextSize(2);
+    gfx.setTextColor(TFT_RED, 0x2000);
+    gfx.drawString("EMERGENCIA APRS SOS", 160, 74);
+
+    gfx.setTextSize(1);
+    gfx.setTextColor(TFT_WHITE, 0x2000);
+    gfx.drawString("Transmitira baliza EMERGENCY cada 60s", 160, 95);
+    gfx.drawString("por LoRa UHF y APRS-IS.", 160, 108);
+
+    uint16_t c0 = (_sosConfirmOption == 0) ? 0x5AEB : TFT_DARKGREY;
+    uint16_t c1 = (_sosConfirmOption == 1) ? TFT_RED : TFT_MAROON;
+
+    gfx.fillRoundRect(20, 124, 132, 38, 5, c0);
+    gfx.fillRoundRect(168, 124, 132, 38, 5, c1);
+    if (_sosConfirmOption == 1) {
+        gfx.drawRoundRect(168, 124, 132, 38, 5, TFT_WHITE);
+    }
+
+    gfx.setTextColor(TFT_WHITE, c0);
+    gfx.drawString("CANCELAR", 86, 143);
+    gfx.setTextColor(TFT_WHITE, c1);
+    gfx.drawString("ACTIVAR SOS", 234, 143);
+    gfx.setTextDatum(TL_DATUM);
+}
+
+void UIManager::drawNewChatModal(TFT_eSprite& gfx) {
+    gfx.fillRoundRect(20, 26, 280, 178, 8, 0x18E3);
+    gfx.drawRoundRect(20, 26, 280, 178, 8, TFT_CYAN);
+
+    gfx.setTextDatum(MC_DATUM);
+    gfx.setTextSize(1);
+    gfx.setTextColor(TFT_YELLOW, 0x18E3);
+    gfx.drawString("NUEVO CHAT / SELECCIONAR BOT", 160, 36);
+    gfx.setTextDatum(TL_DATUM);
+
+    for (int i = 0; i <= kQuickBotCount; i++) {
+        int y = 45 + i * 22;
+        uint16_t bg = (i == _newChatBotIdx) ? 0x03E0 : 0x1082;
+        gfx.fillRoundRect(28, y, 264, 20, 4, bg);
+        gfx.setTextSize(1);
+        gfx.setTextColor(TFT_WHITE, bg);
+        gfx.setCursor(36, y + 6);
+        if (i < kQuickBotCount) {
+            gfx.print(kQuickBots[i]);
+        } else {
+            gfx.setTextColor(TFT_YELLOW, bg);
+            gfx.print("+ ESCRIBIR INDICATIVO LIBRE...");
+        }
+    }
+}
+
+void UIManager::drawWifiScanModal(TFT_eSprite& gfx) {
+    gfx.fillRoundRect(18, 25, 284, 178, 8, 0x18E3);
+    gfx.drawRoundRect(18, 25, 284, 178, 8, TFT_CYAN);
+
+    gfx.setTextDatum(MC_DATUM);
+    gfx.setTextSize(1);
+    gfx.setTextColor(TFT_YELLOW, 0x18E3);
+    char hdr[44];
+    snprintf(hdr, sizeof(hdr), "REDES WIFI -> GUARDAR EN SLOT %u (< >)", _wifiTargetSlot + 1);
+    gfx.drawString(hdr, 160, 35);
+    gfx.setTextDatum(TL_DATUM);
+
+    for (int i = 0; i < _scannedCount; i++) {
+        int y = 48 + i * 23;
+        uint16_t bg = (i == _wifiScanRow) ? 0x03E0 : 0x1082;
+        gfx.fillRoundRect(26, y, 268, 20, 4, bg);
+        gfx.setTextSize(1);
+        gfx.setTextColor(TFT_WHITE, bg);
+        gfx.setCursor(34, y + 6);
+        gfx.printf("%d. %.34s", i + 1, _scannedSsids[i]);
+    }
+}

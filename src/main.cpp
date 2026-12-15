@@ -1,0 +1,323 @@
+#include <Arduino.h>
+#include <SPI.h>
+#include <SD.h>
+#include <Wire.h>
+#include <TinyGPSPlus.h>
+#include <ctime>
+
+#include "pin_config.h"
+#include "defaults.h"
+#include "types.h"
+#include "core/ConfigManager.h"
+#include "core/MessageStore.h"
+#include "radio/TransportManager.h"
+#include "maps/MapManager.h"
+#include "core/AudioManager.h"
+#include "ui/UIManager.h"
+
+SemaphoreHandle_t spiMutex;
+SystemState sysState{};
+ConfigManager configMgr;
+MessageStore msgStore;
+TransportManager transportMgr;
+MapManager mapMgr;
+AudioManager audioMgr;
+UIManager uiMgr;
+TinyGPSPlus gps;
+
+void formatLocalTimeFromUtc(int hourUtc, int minUtc, int8_t offsetHours, char* out, size_t len) {
+    int localH = (hourUtc + offsetHours) % 24;
+    if (localH < 0) localH += 24;
+    snprintf(out, len, "%02d:%02d", localH, minUtc);
+}
+
+void resolveActivePosition() {
+    bool useLive = false;
+    bool useLast = false;
+    bool useManual = false;
+
+    if (sysState.operatingMode == OperatingMode::FIXED || sysState.positionMode == PositionMode::MANUAL_FIXED) {
+        if (fabs(sysState.manualLat) > 0.001 || fabs(sysState.manualLon) > 0.001) useManual = true;
+        else if (sysState.gpsValid) useLive = true;
+        else if (sysState.hasLastGps) useLast = true;
+    } else if (sysState.positionMode == PositionMode::LAST_GPS) {
+        if (sysState.gpsValid) useLive = true;
+        else if (sysState.hasLastGps) useLast = true;
+    } else {
+        if (sysState.gpsValid) useLive = true;
+        else if (sysState.hasLastGps) useLast = true;
+        else if (fabs(sysState.manualLat) > 0.001 || fabs(sysState.manualLon) > 0.001) useManual = true;
+    }
+
+    if (useLive) {
+        sysState.hasValidPosition = true;
+        sysState.posSource = PositionSource::GPS_LIVE;
+    } else if (useLast) {
+        sysState.hasValidPosition = true;
+        sysState.posSource = PositionSource::GPS_LAST;
+        sysState.lat = sysState.lastGpsLat;
+        sysState.lon = sysState.lastGpsLon;
+        sysState.altitudeM = sysState.lastGpsAltM;
+        sysState.speedKmh = 0.0f;
+    } else if (useManual) {
+        sysState.hasValidPosition = true;
+        sysState.posSource = PositionSource::MANUAL;
+        sysState.lat = sysState.manualLat;
+        sysState.lon = sysState.manualLon;
+        sysState.altitudeM = sysState.manualAltM;
+        sysState.speedKmh = 0.0f;
+    } else {
+        sysState.hasValidPosition = false;
+        sysState.posSource = PositionSource::NONE;
+    }
+
+    if (sysState.hasValidPosition) {
+        configMgr.latLonToMaidenhead(sysState.lat, sysState.lon, sysState.maidenhead);
+        msgStore.refreshDistances(sysState.lat, sysState.lon);
+
+        if (sysState.hasTarget) {
+            StationInfo tgtSt{};
+            if (msgStore.findStation(sysState.targetCallsign, tgtSt) && tgtSt.distanceKm >= 0.0f) {
+                sysState.targetDistanceKm = tgtSt.distanceKm;
+                sysState.targetBearingDeg = tgtSt.bearingDeg;
+            }
+        }
+    }
+}
+
+void networkAndMapTask(void* pvParameters) {
+    uint32_t lastBgPrefetch = 0;
+
+    for (;;) {
+        transportMgr.loopNetwork();
+
+        AprsMessage dueMsg;
+        if (msgStore.getNextDueRetry(dueMsg)) {
+            transportMgr.sendAprsMessagePacket(dueMsg.peer, dueMsg.text, dueMsg.seqNum);
+        }
+
+        if (sysState.wifiEnabled && sysState.wifiConnected && sysState.sdMounted && sysState.mapNeedsFetch) {
+            sysState.mapNeedsFetch = false;
+            uint8_t z = sysState.mapZoom > 0 ? sysState.mapZoom : 14;
+            double cLat = sysState.mapCenterLat != 0.0 ? sysState.mapCenterLat :
+                          (sysState.hasValidPosition ? sysState.lat : sysState.manualLat);
+            double cLon = sysState.mapCenterLon != 0.0 ? sysState.mapCenterLon :
+                          (sysState.hasValidPosition ? sysState.lon : sysState.manualLon);
+
+            double totalPx = (double)(1 << z) * 256.0;
+            int64_t gx0 = (int64_t)floor((cLon + 180.0) / 360.0 * totalPx) - 160;
+            double latRad = radians(cLat);
+            int64_t gy0 = (int64_t)floor((1.0 - asinh(tan(latRad)) / M_PI) / 2.0 * totalPx) - 90;
+
+            int baseTx = (int)(gx0 >> 8);
+            int baseTy = (int)(gy0 >> 8);
+
+            for (int dy = 0; dy < 2; dy++) {
+                for (int dx = 0; dx < 2; dx++) {
+                    if (mapMgr.prefetchTileToSd(sysState.mapLayer, z, baseTx + dx, baseTy + dy, sysState.mapApiKey)) {
+                        sysState.mapTileUpdated = true;
+                    }
+                    vTaskDelay(pdMS_TO_TICKS(30));
+                }
+            }
+        }
+
+        if (sysState.wifiEnabled && sysState.wifiConnected && sysState.sdMounted &&
+            !sysState.mapViewActive && (millis() - lastBgPrefetch > 30000)) {
+            lastBgPrefetch = millis();
+            double lat = sysState.hasValidPosition ? sysState.lat : sysState.manualLat;
+            double lon = sysState.hasValidPosition ? sysState.lon : sysState.manualLon;
+            int cx, cy;
+            mapMgr.latLonToTile(lat, lon, 14, cx, cy);
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (sysState.mapNeedsFetch) break;
+                    mapMgr.prefetchTileToSd(sysState.mapLayer, 14, cx + dx, cy + dy, sysState.mapApiKey);
+                    vTaskDelay(pdMS_TO_TICKS(80));
+                }
+            }
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
+void setup() {
+    pinMode(BOARD_POWERON, OUTPUT);
+    digitalWrite(BOARD_POWERON, HIGH);
+    delay(500);
+
+    pinMode(TFT_CS_PIN, OUTPUT);  digitalWrite(TFT_CS_PIN, HIGH);
+    pinMode(LORA_CS_PIN, OUTPUT); digitalWrite(LORA_CS_PIN, HIGH);
+    pinMode(SD_CS_PIN, OUTPUT);   digitalWrite(SD_CS_PIN, HIGH);
+
+    Serial.begin(115200);
+    Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+
+    spiMutex = xSemaphoreCreateMutex();
+    msgStore.begin();
+
+    strcpy(sysState.utcTime, "00/00 00:00");
+    strcpy(sysState.localTimeStr, "00:00");
+    strcpy(sysState.maidenhead, DEFAULT_MANUAL_GRID);
+    configMgr.load(sysState);
+    resolveActivePosition();
+
+    uiMgr.begin(spiMutex, &sysState, &msgStore, &transportMgr, &mapMgr, &configMgr, &audioMgr);
+    SPIClass& sharedSpi = uiMgr.getSpi();
+
+    uiMgr.drawBootStatus("Iniciando GPS y audio I2S...", 35, TFT_CYAN);
+    sysState.gpsBaudRate = (sysState.gpsBaudMode == 1) ? 9600 : 38400;
+    Serial1.begin(sysState.gpsBaudRate, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+    audioMgr.begin(&sysState);
+
+    uiMgr.drawBootStatus("Verificando tarjeta MicroSD...", 55, TFT_CYAN);
+    digitalWrite(TFT_CS_PIN, HIGH);
+    digitalWrite(LORA_CS_PIN, HIGH);
+    if (xSemaphoreTake(spiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+        sysState.sdMounted = SD.begin(SD_CS_PIN, sharedSpi, 4000000);
+        xSemaphoreGive(spiMutex);
+    }
+
+    configMgr.bindSd(spiMutex, sysState.sdMounted);
+    if (sysState.sdMounted) {
+        configMgr.syncWithSd(sysState, false);
+        resolveActivePosition();
+    }
+
+    msgStore.bindSd(spiMutex, sysState.sdMounted);
+    mapMgr.begin(spiMutex);
+
+    uiMgr.drawBootStatus(sysState.sdMounted ? "MicroSD y config sincronizadas" : "Sin MicroSD (modo NVS/RAM)",
+                         70, sysState.sdMounted ? TFT_GREEN : TFT_YELLOW);
+
+    uiMgr.drawBootStatus("Iniciando radio LoRa SX1262...", 85, TFT_CYAN);
+    bool loraOk = transportMgr.begin(spiMutex, &sharedSpi, &msgStore, &sysState, &configMgr);
+
+    uiMgr.drawBootStatus(loraOk ? "Sistema listo (LoRa UHF)" : "Aviso: LoRa no detectado",
+                         100, loraOk ? TFT_GREEN : TFT_RED);
+    delay(350);
+
+    pinMode(TRACKBALL_CLICK, INPUT_PULLUP);
+    Serial.println("[BOOT] CA3EAP T-Deck iniciado correctamente");
+
+    xTaskCreatePinnedToCore(
+        networkAndMapTask,
+        "NetMapTask",
+        12288,
+        nullptr,
+        1,
+        nullptr,
+        0
+    );
+}
+
+void loop() {
+    static uint16_t prevUnread = 0;
+    static int lastUtcHour = 0;
+    static int lastUtcMin = 0;
+    static uint32_t lastGpsNvsSaveMs = 0;
+
+    while (Serial1.available() > 0) {
+        char c = (char)Serial1.read();
+        if (gps.encode(c)) {
+            sysState.nmeaSentences++;
+            sysState.lastNmeaMs = millis();
+
+            if (gps.location.isValid() &&
+                (fabs(gps.location.lat()) > 0.001 || fabs(gps.location.lng()) > 0.001)) {
+                sysState.gpsValid = true;
+                sysState.lastGpsFixMs = millis();
+                sysState.lat = gps.location.lat();
+                sysState.lon = gps.location.lng();
+                sysState.altitudeM = gps.altitude.meters();
+                sysState.speedKmh = (gps.speed.kmph() >= 1.5f) ? gps.speed.kmph() : 0.0f;
+                sysState.courseDeg = gps.course.deg();
+                if (sysState.speedKmh >= 3.0f) {
+                    sysState.lastValidHeading = sysState.courseDeg;
+                }
+                sysState.satellites = gps.satellites.value();
+
+                sysState.hasLastGps = true;
+                sysState.lastGpsLat = sysState.lat;
+                sysState.lastGpsLon = sysState.lon;
+                sysState.lastGpsAltM = sysState.altitudeM;
+                if (millis() - lastGpsNvsSaveMs > 300000) {
+                    lastGpsNvsSaveMs = millis();
+                    configMgr.save(sysState);
+                }
+            }
+            if (gps.time.isValid() && gps.date.isValid()) {
+                sysState.timeFromGps = true;
+                lastUtcHour = gps.time.hour();
+                lastUtcMin = gps.time.minute();
+                snprintf(sysState.utcTime, sizeof(sysState.utcTime),
+                         "%02d/%02d %02d:%02d",
+                         gps.date.day(), gps.date.month(),
+                         lastUtcHour, lastUtcMin);
+            }
+        }
+    }
+
+    if (sysState.gpsValid && (millis() - sysState.lastGpsFixMs > 5000)) {
+        sysState.gpsValid = false;
+        sysState.speedKmh = 0.0f;
+        sysState.satellites = 0;
+    }
+
+    resolveActivePosition();
+
+    time_t nowEpoch = time(nullptr);
+    if (nowEpoch > 1700000000L) {
+        sysState.ntpSynced = true;
+        if (!sysState.gpsValid) {
+            struct tm utcTm;
+            gmtime_r(&nowEpoch, &utcTm);
+            lastUtcHour = utcTm.tm_hour;
+            lastUtcMin = utcTm.tm_min;
+            snprintf(sysState.utcTime, sizeof(sysState.utcTime),
+                     "%02d/%02d %02d:%02d",
+                     utcTm.tm_mday, utcTm.tm_mon + 1,
+                     lastUtcHour, lastUtcMin);
+        }
+    }
+
+    formatLocalTimeFromUtc(lastUtcHour, lastUtcMin, sysState.utcOffsetHours,
+                           sysState.localTimeStr, sizeof(sysState.localTimeStr));
+
+    static uint32_t lastBaudSwitchMs = 0;
+    if (sysState.gpsBaudMode == 0 &&
+        (millis() - sysState.lastNmeaMs > 4000) &&
+        (millis() - lastBaudSwitchMs > 4000)) {
+        lastBaudSwitchMs = millis();
+        sysState.gpsBaudRate = (sysState.gpsBaudRate == 38400) ? 9600 : 38400;
+        Serial1.updateBaudRate(sysState.gpsBaudRate);
+    }
+
+    static uint32_t lastBatMs = 0;
+    if (millis() - lastBatMs > 3000) {
+        lastBatMs = millis();
+        uint32_t mv = analogReadMilliVolts(BAT_ADC_PIN) * 2;
+        sysState.externalPower = (mv >= 4160);
+        sysState.batteryPct = constrain(map(mv, 3300, 4180, 0, 100), 0, 100);
+    }
+
+    transportMgr.checkBeaconSchedule();
+    transportMgr.loopRadio();
+
+    if (sysState.unreadMessages > prevUnread) {
+        prevUnread = sysState.unreadMessages;
+        uiMgr.wakeScreen();
+        audioMgr.play(TonePattern::MSG_RX);
+    } else if (sysState.unreadMessages == 0) {
+        prevUnread = 0;
+    }
+
+    if (sysState.ackJustReceived) {
+        sysState.ackJustReceived = false;
+        audioMgr.play(TonePattern::MSG_ACK);
+    }
+
+    uiMgr.update();
+    delay(5);
+}

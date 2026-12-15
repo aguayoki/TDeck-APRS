@@ -1,0 +1,1771 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CA3EAP T-Deck — Asistente Web, Mapas SD y Flasheo USB-C</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --panel: #121922;
+      --panel-alt: #18222f;
+      --border: #263547;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --cyan: #00d8ff;
+      --green: #10b981;
+      --yellow: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+      background: var(--bg);
+      color: var(--text);
+      display: grid;
+      grid-template-columns: 440px 1fr;
+      height: 100vh;
+      overflow: hidden;
+    }
+    aside {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      padding: 12px;
+      gap: 10px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    header h1 {
+      font-size: 15px;
+      margin: 0;
+      color: var(--cyan);
+    }
+    header span {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      background: var(--bg);
+      padding: 4px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+    }
+    .tab-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 7px 4px;
+      font-size: 11px;
+      font-weight: 700;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: #1f2d3d;
+      color: var(--cyan);
+      border: 1px solid #2e445e;
+    }
+    .tab-pane {
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .tab-pane.active {
+      display: flex;
+    }
+    .card {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .card-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: var(--cyan);
+      letter-spacing: 0.5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    label {
+      font-size: 11px;
+      color: var(--muted);
+      display: block;
+      margin-bottom: 2px;
+    }
+    select, input[type="text"], input[type="password"], input[type="number"], input[type="file"] {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 6px 8px;
+      font-size: 12px;
+      font-family: inherit;
+    }
+    select:focus, input:focus {
+      outline: none;
+      border-color: var(--cyan);
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .row-3 {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 6px;
+    }
+    button {
+      background: #1f2d3d;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s;
+      font-family: inherit;
+    }
+    button:hover:not(:disabled) {
+      border-color: var(--cyan);
+      background: #26384c;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    button.primary {
+      background: #0284c7;
+      border-color: #38bdf8;
+      color: #fff;
+    }
+    button.primary:hover:not(:disabled) {
+      background: #0369a1;
+    }
+    button.success {
+      background: #059669;
+      border-color: #34d399;
+      color: #fff;
+    }
+    button.success:hover:not(:disabled) {
+      background: #047857;
+    }
+    button.danger {
+      background: #7f1d1d;
+      border-color: #ef4444;
+      color: #fecaca;
+    }
+    button.danger:hover:not(:disabled) {
+      background: #991b1b;
+    }
+    button.sm {
+      padding: 3px 7px;
+      font-size: 10px;
+      border-radius: 4px;
+    }
+    .help-tip {
+      background: rgba(2, 132, 199, 0.14);
+      border: 1px solid #0284c7;
+      color: #bae6fd;
+      border-radius: 6px;
+      padding: 7px 9px;
+      font-size: 10.5px;
+      line-height: 1.4;
+    }
+    .help-tip.warn {
+      background: rgba(245, 158, 11, 0.16);
+      border-color: var(--yellow);
+      color: #fde68a;
+    }
+    .stat-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .stat-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px;
+      text-align: center;
+    }
+    .stat-val {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .stat-lbl {
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .layer-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .layer-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .zoom-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .z-badge {
+      background: #1a2636;
+      border: 1px solid #2e425b;
+      color: var(--cyan);
+      font-size: 10px;
+      padding: 2px 5px;
+      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .z-badge button {
+      background: transparent;
+      border: none;
+      color: var(--red);
+      padding: 0 2px;
+      font-size: 10px;
+      font-weight: 700;
+    }
+    .progress-wrap {
+      width: 100%;
+      height: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      overflow: hidden;
+    }
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--cyan), var(--green));
+      transition: width 0.15s;
+    }
+    .log-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 6px;
+      font-size: 10px;
+      color: var(--muted);
+      height: 82px;
+      overflow-y: auto;
+      line-height: 1.4;
+      margin-top: auto;
+    }
+    main {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+    #map {
+      flex: 1;
+      width: 100%;
+      background: #0d131a;
+    }
+    .map-hud {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      z-index: 1000;
+      background: rgba(18, 25, 34, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      backdrop-filter: blur(4px);
+    }
+    .legend-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .swatch {
+      width: 12px;
+      height: 12px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+    .preview-toast {
+      position: absolute;
+      bottom: 16px;
+      right: 16px;
+      z-index: 1000;
+      background: rgba(18, 25, 34, 0.96);
+      border: 1px solid var(--cyan);
+      border-radius: 8px;
+      padding: 10px;
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      align-items: center;
+    }
+    .preview-toast canvas {
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      width: 192px;
+      height: 192px;
+    }
+    .warn-banner {
+      background: #451a03;
+      border: 1px solid var(--yellow);
+      color: #fde68a;
+      padding: 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+
+<aside>
+  <header>
+    <div>
+      <h1>CA3EAP T-Deck Studio</h1>
+      <span>Config &bull; Mapas SD &bull; Flasheo USB-C</span>
+    </div>
+    <span id="sdStatusBadge" style="color: var(--yellow);">SD no vinculada</span>
+  </header>
+
+  <div id="apiWarn" class="warn-banner">
+    Para acceso directo a MicroSD y flasheo USB-C abre esta herramienta en <b>Google Chrome, Brave o Edge</b>.
+  </div>
+
+  <!-- VINCULACIÓN MICROSD -->
+  <div class="card" style="padding:8px 10px;">
+    <div style="display:flex; gap:6px;">
+      <button id="btnPickSd" class="primary" style="flex:1;">Seleccionar Carpeta Raiz MicroSD</button>
+      <button id="btnRescan" disabled title="Re-escanear SD">Sync</button>
+    </div>
+  </div>
+
+  <!-- NAVEGACIÓN POR PESTAÑAS -->
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="tabConfig">1. Equipo</button>
+    <button class="tab-btn" data-tab="tabMaps">2. Mapas SD</button>
+    <button class="tab-btn" data-tab="tabFlash">3. USB Flash</button>
+  </div>
+
+  <!-- =========================================================
+       PESTAÑA 1: CONFIGURACIÓN DEL EQUIPO (/config/tdeck.json)
+       ========================================================= -->
+  <div id="tabConfig" class="tab-pane active">
+    <div class="card">
+      <div class="card-title">
+        <span>Identidad APRS y Radio UHF</span>
+        <span id="cfgPasscodeBadge" style="color:var(--green); font-size:10px;">Pass: ---</span>
+      </div>
+
+      <div class="row">
+        <div>
+          <label>Indicativo / SSID Base</label>
+          <input type="text" id="cfgCallsign" maxlength="9" placeholder="Ej: CA3EAP-7" />
+        </div>
+        <div>
+          <label>SSID por Modo</label>
+          <select id="cfgAutoSsid">
+            <option value="false">Fijo (usar indicativo exacto)</option>
+            <option value="true">Auto (-7/-8/-9/-10)</option>
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <label>Comentario de Baliza APRS</label>
+        <input type="text" id="cfgComment" maxlength="42" placeholder="CA3EAP T-Deck APRS Hybrid" />
+      </div>
+
+      <div class="row">
+        <div>
+          <label>Frecuencia LoRa UHF</label>
+          <select id="cfgLoraFreq">
+            <option value="0">433.775 MHz (Chile / EU)</option>
+            <option value="1">433.900 MHz (UHF Alt 1)</option>
+            <option value="2">432.500 MHz (UHF Sat/Exp)</option>
+            <option value="3">434.855 MHz (UHF Alt 2)</option>
+          </select>
+        </div>
+        <div>
+          <label>Potencia TX LoRa</label>
+          <select id="cfgLoraPower">
+            <option value="0">10 dBm (Eco / Ahorro)</option>
+            <option value="1">14 dBm (Medio)</option>
+            <option value="2">17 dBm (Alto)</option>
+            <option value="3">22 dBm (Max 160mW)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label>Modo Transporte</label>
+          <select id="cfgTransport">
+            <option value="2">Hibrido (LoRa + APRS-IS)</option>
+            <option value="0">Solo RF (LoRa UHF)</option>
+            <option value="1">Solo Internet (APRS-IS)</option>
+          </select>
+        </div>
+        <div>
+          <label>Path APRS</label>
+          <select id="cfgAprsPath">
+            <option value="0">WIDE1-1,WIDE2-1</option>
+            <option value="1">WIDE1-1</option>
+            <option value="2">WIDE2-1</option>
+            <option value="3">DIRECTO (Sin digi)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label>Servidor APRS-IS</label>
+          <select id="cfgAprsServer">
+            <option value="0">rotate.aprs2.net</option>
+            <option value="1">southamerica.aprs2.net</option>
+            <option value="2">noam.aprs2.net</option>
+            <option value="3">euro.aprs2.net</option>
+          </select>
+        </div>
+        <div>
+          <label>Huso Horario Local</label>
+          <select id="cfgUtcOffset">
+            <option value="-5">UTC -5</option>
+            <option value="-4">UTC -4</option>
+            <option value="-3" selected>UTC -3 (Chile Cont.)</option>
+            <option value="-2">UTC -2</option>
+            <option value="0">UTC 0 (GMT)</option>
+            <option value="1">UTC +1 (CET)</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Ubicacion Base (Maidenhead &harr; Coord.)</span>
+        <button id="btnPickMapCenter" class="sm" title="Tomar centro actual del mapa">Usar Mapa</button>
+      </div>
+
+      <div class="row-3">
+        <div>
+          <label>Grid Locator</label>
+          <input type="text" id="cfgGrid" maxlength="6" placeholder="FF46qn" />
+        </div>
+        <div>
+          <label>Latitud</label>
+          <input type="number" id="cfgLat" step="0.00001" value="-33.44890" />
+        </div>
+        <div>
+          <label>Longitud</label>
+          <input type="number" id="cfgLon" step="0.00001" value="-70.66930" />
+        </div>
+      </div>
+
+      <div class="row-3">
+        <div>
+          <label>Altitud (m)</label>
+          <input type="number" id="cfgAlt" step="1" value="570" />
+        </div>
+        <div>
+          <label>Origen Posicion</label>
+          <select id="cfgPosMode">
+            <option value="0">Auto GPS &gt; Man</option>
+            <option value="1">Ultimo GPS</option>
+            <option value="2">Manual Fija</option>
+          </select>
+        </div>
+        <div>
+          <label>Alertas Audio</label>
+          <select id="cfgSound">
+            <option value="0">Todas</option>
+            <option value="1">Solo Mensajes</option>
+            <option value="2">Silencio</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Redes Wi-Fi y Thunderforest API</span>
+      </div>
+      <div class="row">
+        <input type="text" id="cfgW1Ssid" placeholder="WiFi 1 SSID" />
+        <input type="password" id="cfgW1Pass" placeholder="WiFi 1 Clave" />
+      </div>
+      <div class="row">
+        <input type="text" id="cfgW2Ssid" placeholder="WiFi 2 SSID (Opcional)" />
+        <input type="password" id="cfgW2Pass" placeholder="WiFi 2 Clave" />
+      </div>
+      <div class="row">
+        <input type="text" id="cfgW3Ssid" placeholder="WiFi 3 SSID (Opcional)" />
+        <input type="password" id="cfgW3Pass" placeholder="WiFi 3 Clave" />
+      </div>
+      <div>
+        <label>Thunderforest API Key (Desbloquea OSM Atlas y capas Custom)</label>
+        <input type="text" id="cfgApiKey" placeholder="Clave gratuita de thunderforest.com" />
+      </div>
+      <div class="help-tip" id="cfgApiHelpTip">
+        Con API Key de Thunderforest, la vista previa y descarga de <b>OSM</b> usa <i>Thunderforest Atlas</i> (evitando bloqueos de navegador sobre CartoDB) y habilita <i>Outdoors / Cycle / Transport</i> en <b>Custom</b>.
+      </div>
+    </div>
+
+    <button id="btnSaveConfigOnly" class="primary" disabled>Guardar Configuracion en SD (/config/tdeck.json)</button>
+    <button id="btnQuickProvision" class="success" disabled>Onboarding Rapido: Config + Pack Mapa 5km (Z10-Z13)</button>
+  </div>
+
+  <!-- =========================================================
+       PESTAÑA 2: MAPAS OFFLINE EN MICROSD
+       ========================================================= -->
+  <div id="tabMaps" class="tab-pane">
+    <div class="card">
+      <div class="card-title">
+        <span>Inventario MicroSD (/maps/...)</span>
+      </div>
+      <div id="inventoryList" style="display:flex; flex-direction:column; gap:6px;">
+        <div style="font-size:11px; color:var(--muted);">
+          Vincula la MicroSD para auditar <code>/maps/osm</code>, <code>/maps/topo</code> y <code>/maps/custom</code>.
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Verificar Faltantes y Descargar</span>
+        <label style="margin:0; display:inline-flex; align-items:center; gap:4px; cursor:pointer;">
+          <input type="checkbox" id="chkShowGrid" checked /> Grilla
+        </label>
+      </div>
+
+      <div>
+        <label>Capa de Mapa (Sincronizada con T-Deck)</label>
+        <select id="selLayer">
+          <option value="osm" selected>1. OSM / Calles (/maps/osm)</option>
+          <option value="topo">2. Topo / Relieve (/maps/topo)</option>
+          <option value="custom">3. Custom (/maps/custom)</option>
+        </select>
+      </div>
+
+      <!-- Sub-selector exclusivo para Custom: variantes Thunderforest o URL XYZ propia -->
+      <div id="customVariantWrap" style="display:none; flex-direction:column; gap:6px;">
+        <div>
+          <label>Estilo en Custom (/maps/custom)</label>
+          <select id="selCustomStyle">
+            <option value="outdoors" selected>Thunderforest Outdoors (Senderos / Curvas)</option>
+            <option value="cycle">Thunderforest OpenCycleMap (Bicicleta)</option>
+            <option value="transport">Thunderforest Transport (Vial / Transporte)</option>
+            <option value="landscape">Thunderforest Landscape (Relieve limpio)</option>
+            <option value="custom_url">URL XYZ Personalizada ({z}/{x}/{y})</option>
+          </select>
+        </div>
+        <div id="customUrlInputWrap" style="display:none;">
+          <label>URL Servidor XYZ (usa {z}, {x}, {y} y opcional {apikey})</label>
+          <input type="text" id="txtCustomUrl" placeholder="https://ejemplo.com/tiles/{z}/{x}/{y}.png" />
+        </div>
+      </div>
+
+      <div class="help-tip" id="mapLayerHelpTip">
+        OSM sin API Key usa CartoDB Voyager; si tu navegador lo bloquea, agrega tu API Key de Thunderforest en <b>1. Equipo</b>.
+      </div>
+
+      <div class="row">
+        <div>
+          <label>Zona / Centro</label>
+          <select id="selRegion">
+            <option value="cfg_pos">Ubicacion configurada (Equipo)</option>
+            <option value="map_center">Centro actual del mapa</option>
+            <option value="-33.4489,-70.6693">Santiago RM</option>
+            <option value="-33.0472,-71.6127">Valparaiso / Vina</option>
+            <option value="-36.8201,-73.0444">Concepcion</option>
+            <option value="-29.9027,-71.2519">La Serena / Coquimbo</option>
+            <option value="-38.7359,-72.5904">Temuco / Villarrica</option>
+            <option value="-41.4693,-72.9424">Puerto Montt / Chiloe</option>
+          </select>
+        </div>
+        <div>
+          <label>Radio Cobertura</label>
+          <select id="selRadius">
+            <option value="5">5 km (Pack inicial rapido)</option>
+            <option value="10">10 km (Ciudad media)</option>
+            <option value="15" selected>15 km (Area urbana)</option>
+            <option value="30">30 km (Regional)</option>
+            <option value="60">60 km (Provincia)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="row-3">
+        <div>
+          <label>Zoom Min</label>
+          <input type="number" id="numZMin" min="5" max="17" value="10" />
+        </div>
+        <div>
+          <label>Zoom Max</label>
+          <input type="number" id="numZMax" min="5" max="17" value="14" />
+        </div>
+        <div>
+          <label>Zoom Grilla</label>
+          <select id="selGridZoom">
+            <option value="auto" selected>Auto (Vista)</option>
+            <option value="10">Z10</option>
+            <option value="12">Z12</option>
+            <option value="13">Z13</option>
+            <option value="14">Z14</option>
+            <option value="15">Z15</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="stat-grid">
+        <div class="stat-box">
+          <div class="stat-val" id="stTotal">0</div>
+          <div class="stat-lbl">Total Area</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-val" id="stPresent" style="color:var(--green);">0</div>
+          <div class="stat-lbl">Ya en SD</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-val" id="stMissing" style="color:var(--yellow);">0</div>
+          <div class="stat-lbl">Faltantes</div>
+        </div>
+      </div>
+      <div style="font-size:11px; color:var(--muted); text-align:center;" id="stSizeInfo">
+        Tamano estimado descarga faltante: 0.0 MB
+      </div>
+
+      <div class="row">
+        <button id="btnDownload" class="success" disabled>Bajar Faltantes</button>
+        <button id="btnStop" class="danger" disabled>Detener</button>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-bar" id="progBar"></div>
+      </div>
+      <div style="font-size:11px; color:var(--cyan); text-align:center;" id="progText">
+        Listo
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       PESTAÑA 3: FLASHEO FIRMWARE USB-C (WEB SERIAL)
+       ========================================================= -->
+  <div id="tabFlash" class="tab-pane">
+    <div class="card">
+      <div class="card-title">
+        <span>Actualizar Firmware LilyGO T-Deck Plus</span>
+      </div>
+      <div style="font-size:11px; color:var(--muted); line-height:1.45;">
+        Conecta el T-Deck por cable USB-C de datos. Si el puerto no responde automaticamente, manten presionado el boton central del <b>Trackball</b> mientras enciendes el interruptor para entrar en modo bootloader ESP32-S3.
+      </div>
+
+      <div>
+        <label>Origen del Binario (.bin)</label>
+        <select id="selBinSource">
+          <option value="github">Descargar ultimo Release desde GitHub</option>
+          <option value="local">Seleccionar archivo .bin desde mi PC/Mac</option>
+        </select>
+      </div>
+
+      <div id="ghSourceWrap">
+        <label>Repositorio GitHub (usuario/repositorio)</label>
+        <input type="text" id="txtGhRepo" value="ca3eap/TDeck-APRS" />
+      </div>
+
+      <div id="localBinWrap" style="display:none;">
+        <label>Archivo Firmware (.bin)</label>
+        <input type="file" id="fileLocalBin" accept=".bin" />
+      </div>
+
+      <div class="row">
+        <div>
+          <label>Direccion Flash ESP32-S3</label>
+          <select id="selFlashOffset">
+            <option value="0x0" selected>0x0 (Imagen Merged Completa)</option>
+            <option value="0x10000">0x10000 (Solo App PlatformIO)</option>
+          </select>
+        </div>
+        <div>
+          <label>Velocidad Serial</label>
+          <select id="selFlashBaud">
+            <option value="921600" selected>921600 bps (Rapido)</option>
+            <option value="460800">460800 bps</option>
+            <option value="115200">115200 bps (Seguro)</option>
+          </select>
+        </div>
+      </div>
+
+      <button id="btnFlashUsb" class="primary">Conectar USB-C y Flashear Firmware</button>
+
+      <div class="progress-wrap">
+        <div class="progress-bar" id="flashProgBar"></div>
+      </div>
+      <div style="font-size:11px; color:var(--cyan); text-align:center;" id="flashProgText">
+        Esperando conexion USB Serial...
+      </div>
+    </div>
+  </div>
+
+  <div class="log-box" id="logBox"></div>
+</aside>
+
+<main>
+  <div id="map"></div>
+
+  <div class="map-hud">
+    <div style="font-weight:700; color:var(--cyan);">Visor Tactico y Cobertura SD</div>
+    <div class="legend-row">
+      <span class="swatch" style="background:rgba(16,185,129,0.35); border:1px solid #10b981;"></span>
+      <span>Presente en SD (click para inspeccionar)</span>
+    </div>
+    <div class="legend-row">
+      <span class="swatch" style="background:rgba(245,158,11,0.25); border:1px dashed #f59e0b;"></span>
+      <span>Faltante en el area seleccionada</span>
+    </div>
+    <div class="legend-row">
+      <span class="swatch" style="border:2px solid #00d8ff;"></span>
+      <span>Perimetro de descarga / Doble click: Fijar Base</span>
+    </div>
+  </div>
+
+  <div class="preview-toast" id="previewBox">
+    <div style="display:flex; justify-content:space-between; width:100%; font-size:11px;">
+      <strong id="previewTitle" style="color:var(--cyan);">Tile SD</strong>
+      <button class="sm" onclick="document.getElementById('previewBox').style.display='none'">X</button>
+    </div>
+    <canvas id="previewCanvas" width="256" height="256"></canvas>
+    <span id="previewMeta" style="font-size:10px; color:var(--muted);">256x256 RGB565 Big-Endian</span>
+  </div>
+</main>
+
+<script>
+  // =========================================================================
+  // ESTADO GLOBAL Y UTILIDADES
+  // =========================================================================
+  let sdRootHandle = null;
+  const dirHandleCache = new Map();
+  const existingTiles = new Set();
+  let layerStats = {};
+  let abortDownload = false;
+  let isDownloading = false;
+
+  const logBox = document.getElementById('logBox');
+  function log(msg, color = '#8b9bb0') {
+    const line = document.createElement('div');
+    line.style.color = color;
+    line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+    logBox.appendChild(line);
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  if (!('showDirectoryPicker' in window)) {
+    document.getElementById('apiWarn').style.display = 'block';
+  }
+
+  // Navegación por pestañas
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.tab-pane').forEach((p) => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById(btn.dataset.tab).classList.add('active');
+    });
+  });
+
+  // =========================================================================
+  // CONVERSIÓN MAIDENHEAD <-> COORDENADAS Y PASSCODE APRS
+  // =========================================================================
+  function computeAprsPasscode(callsign) {
+    const base = (callsign || '').toUpperCase().split('-')[0].slice(0, 10);
+    if (!base) return 0;
+    let hash = 0x73e2;
+    for (let i = 0; i < base.length; i += 2) {
+      hash ^= (base.charCodeAt(i) << 8);
+      if (i + 1 < base.length) hash ^= base.charCodeAt(i + 1);
+    }
+    return hash & 0x7FFF;
+  }
+
+  function latLonClamp(v, min, max) {
+    return isNaN(v) ? 0 : Math.max(min, Math.min(max, v));
+  }
+
+  function latLonToMaidenhead(lat, lon) {
+    const adjLon = Math.max(-179.9999, Math.min(179.9999, latLonClamp(lon, -180, 180))) + 180.0;
+    const adjLat = Math.max(-89.9999, Math.min(89.9999, latLonClamp(lat, -90, 90))) + 90.0;
+    const c0 = String.fromCharCode(65 + Math.floor(adjLon / 20.0));
+    const c1 = String.fromCharCode(65 + Math.floor(adjLat / 10.0));
+    const c2 = String.fromCharCode(48 + Math.floor((adjLon % 20.0) / 2.0));
+    const c3 = String.fromCharCode(48 + Math.floor(adjLat % 10.0));
+    const c4 = String.fromCharCode(97 + Math.floor((adjLon - Math.floor(adjLon / 2.0) * 2.0) * 12.0));
+    const c5 = String.fromCharCode(97 + Math.floor((adjLat - Math.floor(adjLat)) * 24.0));
+    return `${c0}${c1}${c2}${c3}${c4}${c5}`;
+  }
+
+  function maidenheadToLatLon(grid) {
+    if (!grid || (grid.length !== 4 && grid.length !== 6)) return null;
+    const g = grid.trim();
+    const c0 = g.charCodeAt(0) & ~32;
+    const c1 = g.charCodeAt(1) & ~32;
+    const c2 = g.charCodeAt(2);
+    const c3 = g.charCodeAt(3);
+    if (c0 < 65 || c0 > 82 || c1 < 65 || c1 > 82) return null;
+    if (c2 < 48 || c2 > 57 || c3 < 48 || c3 > 57) return null;
+
+    let lon = (c0 - 65) * 20.0 + (c2 - 48) * 2.0;
+    let lat = (c1 - 65) * 10.0 + (c3 - 48) * 1.0;
+
+    if (g.length === 6) {
+      const c4 = g.charCodeAt(4) & ~32;
+      const c5 = g.charCodeAt(5) & ~32;
+      if (c4 < 65 || c4 > 88 || c5 < 65 || c5 > 88) return null;
+      lon += (c4 - 65) * (2.0 / 24.0) + (1.0 / 24.0);
+      lat += (c5 - 65) * (1.0 / 24.0) + (1.0 / 48.0);
+    } else {
+      lon += 1.0;
+      lat += 0.5;
+    }
+    return { lat: +(lat - 90.0).toFixed(5), lon: +(lon - 180.0).toFixed(5) };
+  }
+
+  // =========================================================================
+  // MAPA LEAFLET Y MARCADOR DE UBICACIÓN BASE
+  // =========================================================================
+  const map = L.map('map').setView([-33.4489, -70.6693], 12);
+  let baseTileLayer = null;
+
+  const basePosMarker = L.circleMarker([-33.4489, -70.6693], {
+    radius: 7, color: '#ffffff', weight: 2, fillColor: '#ef4444', fillOpacity: 0.95
+  }).addTo(map).bindTooltip('Ubicacion Base Equipo');
+
+  const areaRectLayer = L.rectangle([[0, 0], [0, 0]], {
+    color: '#00d8ff', weight: 2, fillOpacity: 0.04, interactive: false
+  }).addTo(map);
+
+  const gridOverlayGroup = L.layerGroup().addTo(map);
+
+  function setBaseLocation(lat, lon, panMap = false) {
+    document.getElementById('cfgLat').value = lat.toFixed(5);
+    document.getElementById('cfgLon').value = lon.toFixed(5);
+    document.getElementById('cfgGrid').value = latLonToMaidenhead(lat, lon);
+    basePosMarker.setLatLng([lat, lon]);
+    if (panMap) map.setView([lat, lon], Math.max(map.getZoom(), 12));
+    saveConfigToLocalStorage();
+    recalculateAndDrawGrid();
+  }
+
+  map.on('dblclick', (e) => {
+    setBaseLocation(e.latlng.lat, e.latlng.lng, false);
+    log(`Ubicacion base fijada en mapa: ${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)} (${document.getElementById('cfgGrid').value})`, '#00d8ff');
+  });
+
+  document.getElementById('btnPickMapCenter').addEventListener('click', () => {
+    const c = map.getCenter();
+    setBaseLocation(c.lat, c.lng, false);
+    log(`Ubicacion tomada del centro del mapa (${document.getElementById('cfgGrid').value}).`, '#00d8ff');
+  });
+
+  document.getElementById('cfgGrid').addEventListener('change', (e) => {
+    const res = maidenheadToLatLon(e.target.value);
+    if (res) {
+      setBaseLocation(res.lat, res.lon, true);
+      log(`Grid ${e.target.value} -> ${res.lat}, ${res.lon}`, '#10b981');
+    } else {
+      alert('Grid Locator invalido. Usa formato de 4 o 6 caracteres (ej: FF46qn).');
+    }
+  });
+
+  ['cfgLat', 'cfgLon'].forEach((id) => {
+    document.getElementById(id).addEventListener('change', () => {
+      const lat = parseFloat(document.getElementById('cfgLat').value) || 0;
+      const lon = parseFloat(document.getElementById('cfgLon').value) || 0;
+      setBaseLocation(lat, lon, true);
+    });
+  });
+
+  // =========================================================================
+  // PERSISTENCIA LOCALSTORAGE Y SINCRONIZACIÓN /config/tdeck.json
+  // =========================================================================
+  function collectConfigObject() {
+    const call = (document.getElementById('cfgCallsign').value.trim() || 'N0CALL-7').toUpperCase();
+    const lat = parseFloat(document.getElementById('cfgLat').value) || -33.4489;
+    const lon = parseFloat(document.getElementById('cfgLon').value) || -70.6693;
+    const grid = latLonToMaidenhead(lat, lon);
+    document.getElementById('cfgPasscodeBadge').textContent = `Pass: ${computeAprsPasscode(call)}`;
+
+    return {
+      importFromWeb: true,
+      callsign: call,
+      autoSsidByMode: document.getElementById('cfgAutoSsid').value === 'true',
+      comment: document.getElementById('cfgComment').value.trim() || 'CA3EAP T-Deck APRS Hybrid',
+      positionMode: parseInt(document.getElementById('cfgPosMode').value, 10),
+      manualLat: lat,
+      manualLon: lon,
+      manualAltM: parseFloat(document.getElementById('cfgAlt').value) || 570,
+      manualGrid: grid,
+      transportMode: parseInt(document.getElementById('cfgTransport').value, 10),
+      loraFreqIdx: parseInt(document.getElementById('cfgLoraFreq').value, 10),
+      loraPowerIdx: parseInt(document.getElementById('cfgLoraPower').value, 10),
+      aprsPathIdx: parseInt(document.getElementById('cfgAprsPath').value, 10),
+      aprsIsServerIdx: parseInt(document.getElementById('cfgAprsServer').value, 10),
+      smartBeaconing: true,
+      soundAlertMode: parseInt(document.getElementById('cfgSound').value, 10),
+      screenTimeoutSec: 60,
+      screenBrightness: 80,
+      gpsBaudMode: 0,
+      utcOffsetHours: parseInt(document.getElementById('cfgUtcOffset').value, 10),
+      mapLayer: document.getElementById('selLayer').value === 'topo' ? 1 : (document.getElementById('selLayer').value === 'custom' ? 2 : 0),
+      mapApiKey: document.getElementById('cfgApiKey').value.trim(),
+      customStyle: document.getElementById('selCustomStyle').value,
+      customUrl: document.getElementById('txtCustomUrl').value.trim(),
+      wifi1Ssid: document.getElementById('cfgW1Ssid').value.trim(),
+      wifi1Pass: document.getElementById('cfgW1Pass').value,
+      wifi2Ssid: document.getElementById('cfgW2Ssid').value.trim(),
+      wifi2Pass: document.getElementById('cfgW2Pass').value,
+      wifi3Ssid: document.getElementById('cfgW3Ssid').value.trim(),
+      wifi3Pass: document.getElementById('cfgW3Pass').value
+    };
+  }
+
+  function applyConfigObjectToForm(cfg) {
+    if (!cfg) return;
+    if (cfg.callsign) document.getElementById('cfgCallsign').value = cfg.callsign;
+    if (typeof cfg.autoSsidByMode === 'boolean') document.getElementById('cfgAutoSsid').value = String(cfg.autoSsidByMode);
+    if (cfg.comment) document.getElementById('cfgComment').value = cfg.comment;
+    if (typeof cfg.positionMode === 'number') document.getElementById('cfgPosMode').value = String(cfg.positionMode);
+    if (typeof cfg.manualLat === 'number') document.getElementById('cfgLat').value = cfg.manualLat.toFixed(5);
+    if (typeof cfg.manualLon === 'number') document.getElementById('cfgLon').value = cfg.manualLon.toFixed(5);
+    if (typeof cfg.manualAltM === 'number') document.getElementById('cfgAlt').value = cfg.manualAltM;
+    if (typeof cfg.transportMode === 'number') document.getElementById('cfgTransport').value = String(cfg.transportMode);
+    if (typeof cfg.loraFreqIdx === 'number') document.getElementById('cfgLoraFreq').value = String(cfg.loraFreqIdx);
+    if (typeof cfg.loraPowerIdx === 'number') document.getElementById('cfgLoraPower').value = String(cfg.loraPowerIdx);
+    if (typeof cfg.aprsPathIdx === 'number') document.getElementById('cfgAprsPath').value = String(cfg.aprsPathIdx);
+    if (typeof cfg.aprsIsServerIdx === 'number') document.getElementById('cfgAprsServer').value = String(cfg.aprsIsServerIdx);
+    if (typeof cfg.utcOffsetHours === 'number') document.getElementById('cfgUtcOffset').value = String(cfg.utcOffsetHours);
+    if (typeof cfg.soundAlertMode === 'number') document.getElementById('cfgSound').value = String(cfg.soundAlertMode);
+    if (typeof cfg.mapApiKey === 'string') document.getElementById('cfgApiKey').value = cfg.mapApiKey;
+    if (typeof cfg.customStyle === 'string') document.getElementById('selCustomStyle').value = cfg.customStyle;
+    if (typeof cfg.customUrl === 'string') document.getElementById('txtCustomUrl').value = cfg.customUrl;
+    if (typeof cfg.mapLayer === 'number') {
+      document.getElementById('selLayer').value = cfg.mapLayer === 1 ? 'topo' : (cfg.mapLayer === 2 ? 'custom' : 'osm');
+    }
+    if (typeof cfg.wifi1Ssid === 'string') document.getElementById('cfgW1Ssid').value = cfg.wifi1Ssid;
+    if (typeof cfg.wifi1Pass === 'string') document.getElementById('cfgW1Pass').value = cfg.wifi1Pass;
+    if (typeof cfg.wifi2Ssid === 'string') document.getElementById('cfgW2Ssid').value = cfg.wifi2Ssid;
+    if (typeof cfg.wifi2Pass === 'string') document.getElementById('cfgW2Pass').value = cfg.wifi2Pass;
+    if (typeof cfg.wifi3Ssid === 'string') document.getElementById('cfgW3Ssid').value = cfg.wifi3Ssid;
+    if (typeof cfg.wifi3Pass === 'string') document.getElementById('cfgW3Pass').value = cfg.wifi3Pass;
+
+    const lat = parseFloat(document.getElementById('cfgLat').value) || -33.4489;
+    const lon = parseFloat(document.getElementById('cfgLon').value) || -70.6693;
+    document.getElementById('cfgGrid').value = latLonToMaidenhead(lat, lon);
+    basePosMarker.setLatLng([lat, lon]);
+    map.setView([lat, lon], 12);
+    document.getElementById('cfgPasscodeBadge').textContent =
+      `Pass: ${computeAprsPasscode(document.getElementById('cfgCallsign').value)}`;
+    updateMapPreviewLayer();
+  }
+
+  function saveConfigToLocalStorage() {
+    const obj = collectConfigObject();
+    localStorage.setItem('3eap_tdeck_cfg', JSON.stringify(obj));
+  }
+
+  document.querySelectorAll('#tabConfig input, #tabConfig select').forEach((el) => {
+    el.addEventListener('change', saveConfigToLocalStorage);
+    el.addEventListener('input', () => {
+      const call = document.getElementById('cfgCallsign').value.trim();
+      document.getElementById('cfgPasscodeBadge').textContent = `Pass: ${computeAprsPasscode(call)}`;
+    });
+  });
+
+  document.getElementById('cfgApiKey').addEventListener('input', () => {
+    saveConfigToLocalStorage();
+    updateMapPreviewLayer();
+  });
+
+  async function loadConfigFromSd() {
+    if (!sdRootHandle) return;
+    try {
+      const cfgDir = await sdRootHandle.getDirectoryHandle('config', { create: false });
+      const fileHandle = await cfgDir.getFileHandle('tdeck.json', { create: false });
+      const file = await fileHandle.getFile();
+      const parsed = JSON.parse(await file.text());
+      applyConfigObjectToForm(parsed);
+      saveConfigToLocalStorage();
+      log('Perfil cargado desde /config/tdeck.json en MicroSD.', '#10b981');
+    } catch (_) {
+      log('Sin /config/tdeck.json previo en SD (usando perfil local del navegador).', '#8b9bb0');
+    }
+  }
+
+  async function writeConfigToSd() {
+    if (!sdRootHandle) return false;
+    const cfgObj = collectConfigObject();
+    try {
+      const cfgDir = await sdRootHandle.getDirectoryHandle('config', { create: true });
+      const fileHandle = await cfgDir.getFileHandle('tdeck.json', { create: true });
+      const w = await fileHandle.createWritable();
+      await w.write(JSON.stringify(cfgObj, null, 2));
+      await w.close();
+
+      if (cfgObj.mapApiKey) {
+        const mapsDir = await sdRootHandle.getDirectoryHandle('maps', { create: true });
+        const keyFile = await mapsDir.getFileHandle('apikey.txt', { create: true });
+        const kw = await keyFile.createWritable();
+        await kw.write(cfgObj.mapApiKey);
+        await kw.close();
+      }
+
+      saveConfigToLocalStorage();
+      log('Configuracion guardada en /config/tdeck.json (el T-Deck la aplicara al iniciar).', '#10b981');
+      return true;
+    } catch (err) {
+      log(`Error escribiendo /config/tdeck.json: ${err.message}`, '#ef4444');
+      return false;
+    }
+  }
+
+  document.getElementById('btnSaveConfigOnly').addEventListener('click', writeConfigToSd);
+
+  document.getElementById('btnQuickProvision').addEventListener('click', async () => {
+    if (!sdRootHandle || isDownloading) return;
+    const ok = await writeConfigToSd();
+    if (!ok) return;
+
+    document.getElementById('selLayer').value = 'osm';
+    document.getElementById('selRegion').value = 'cfg_pos';
+    document.getElementById('selRadius').value = '5';
+    document.getElementById('numZMin').value = '10';
+    document.getElementById('numZMax').value = '13';
+    updateMapPreviewLayer();
+    recalculateAndDrawGrid();
+
+    document.querySelector('[data-tab="tabMaps"]').click();
+    const plan = computePlanTiles();
+    if (plan.missingList.length > 0) {
+      await runTileDownloadQueue(plan.missingList);
+    } else {
+      log('El pack inicial de 5 km ya estaba completo en la MicroSD.', '#10b981');
+    }
+  });
+
+  // =========================================================================
+  // GESTIÓN DE MAPAS OFFLINE EN MICROSD (/maps/osm, /topo, /custom)
+  // =========================================================================
+  function latLonToTile(lat, lon, z) {
+    const n = Math.pow(2, z);
+    const x = Math.floor(((lon + 180) / 360) * n);
+    const latRad = (lat * Math.PI) / 180;
+    const y = Math.floor(((1 - Math.asinh(Math.tan(latRad)) / Math.PI) / 2) * n);
+    return { x, y };
+  }
+
+  function tileToLatLon(x, y, z) {
+    const n = Math.pow(2, z);
+    const lon = (x / n) * 360 - 180;
+    const mercN = Math.PI - (2 * Math.PI * y) / n;
+    const lat = (180 / Math.PI) * Math.atan(Math.sinh(mercN));
+    return { lat, lon };
+  }
+
+  function getSelectedBounds() {
+    const regVal = document.getElementById('selRegion').value;
+    let center = map.getCenter();
+    if (regVal === 'cfg_pos') {
+      const lat = parseFloat(document.getElementById('cfgLat').value) || -33.4489;
+      const lon = parseFloat(document.getElementById('cfgLon').value) || -70.6693;
+      center = L.latLng(lat, lon);
+    } else if (regVal !== 'map_center') {
+      const [lat, lon] = regVal.split(',').map(Number);
+      center = L.latLng(lat, lon);
+    }
+    const radKm = parseFloat(document.getElementById('selRadius').value);
+    const dLat = radKm / 111.32;
+    const dLon = radKm / (111.32 * Math.max(0.2, Math.cos((center.lat * Math.PI) / 180)));
+    return {
+      center,
+      minLat: center.lat - dLat,
+      maxLat: center.lat + dLat,
+      minLon: center.lng - dLon,
+      maxLon: center.lng + dLon
+    };
+  }
+
+  function getLayerTileUrl(layer, z, x, y) {
+    const isNumeric = (typeof x === 'number' && typeof y === 'number');
+    const sub = isNumeric ? ['a', 'b', 'c'][Math.abs(x + y) % 3] : '{s}';
+    const key = document.getElementById('cfgApiKey').value.trim();
+
+    if (layer === 'topo') {
+      return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/${z}/${y}/${x}`;
+    }
+
+    if (layer === 'custom') {
+      const style = document.getElementById('selCustomStyle').value;
+      if (style === 'custom_url') {
+        const rawUrl = document.getElementById('txtCustomUrl').value.trim();
+        return rawUrl
+          .replace('{s}', sub)
+          .replace('{z}', z)
+          .replace('{x}', x)
+          .replace('{y}', y)
+          .replace('{apikey}', encodeURIComponent(key));
+      }
+      return `https://${sub}.tile.thunderforest.com/${style}/${z}/${x}/${y}.png?apikey=${encodeURIComponent(key)}`;
+    }
+
+    // OSM (/maps/osm): si hay API Key de Thunderforest, usa Atlas (sin bloqueos de navegador); si no, CartoDB Voyager
+    if (key.length > 0) {
+      return `https://${sub}.tile.thunderforest.com/atlas/${z}/${x}/${y}.png?apikey=${encodeURIComponent(key)}`;
+    }
+    return `https://${sub}.basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}.png`;
+  }
+
+  function updateMapPreviewLayer() {
+    const lyr = document.getElementById('selLayer').value;
+    const customStyle = document.getElementById('selCustomStyle').value;
+    const key = document.getElementById('cfgApiKey').value.trim();
+    const customUrl = document.getElementById('txtCustomUrl').value.trim();
+
+    document.getElementById('customVariantWrap').style.display = (lyr === 'custom') ? 'flex' : 'none';
+    document.getElementById('customUrlInputWrap').style.display = (lyr === 'custom' && customStyle === 'custom_url') ? 'block' : 'none';
+
+    const tipEl = document.getElementById('mapLayerHelpTip');
+    tipEl.classList.remove('warn');
+
+    if (lyr === 'osm') {
+      if (key.length > 0) {
+        tipEl.innerHTML = 'OSM activo con <b>Thunderforest Atlas</b> usando tu API Key (sin bloqueos de CartoDB).';
+      } else {
+        tipEl.innerHTML = 'OSM sin clave usa <b>CartoDB Voyager</b>. Si el mapa se ve negro por bloqueadores del navegador, pega tu API Key gratuita de Thunderforest en <b>1. Equipo</b>.';
+      }
+    } else if (lyr === 'topo') {
+      tipEl.innerHTML = 'Topografico activo con <b>Esri World Topo</b> (relieve y curvas de nivel, sin API Key).';
+    } else if (lyr === 'custom') {
+      if (customStyle === 'custom_url') {
+        tipEl.innerHTML = 'Custom usando tu <b>URL XYZ personalizada</b> para guardar teselas en <code>/maps/custom</code>.';
+      } else if (key.length === 0) {
+        tipEl.classList.add('warn');
+        tipEl.innerHTML = '<b>Falta API Key:</b> Ingresa tu clave de Thunderforest en la pestana <b>1. Equipo</b> para visualizar y bajar esta capa.';
+        return;
+      } else {
+        tipEl.innerHTML = `Custom activo con <b>Thunderforest ${customStyle}</b> usando tu API Key.`;
+      }
+    }
+
+    if (lyr === 'custom' && customStyle === 'custom_url' && !customUrl) return;
+
+    if (baseTileLayer) {
+      map.removeLayer(baseTileLayer);
+    }
+    const previewUrl = getLayerTileUrl(lyr, '{z}', '{x}', '{y}');
+    baseTileLayer = L.tileLayer(previewUrl, {
+      subdomains: ['a', 'b', 'c'],
+      maxZoom: 18
+    });
+
+    let tileErrorWarned = false;
+    baseTileLayer.on('tileerror', () => {
+      if (!tileErrorWarned && lyr === 'osm' && key.length === 0) {
+        tileErrorWarned = true;
+        tipEl.classList.add('warn');
+        tipEl.innerHTML = '<b>CartoDB bloqueado por el navegador:</b> Tu navegador/AdBlock bloqueo <i>cartocdn.com</i>. Ingresa tu API Key de Thunderforest en <b>1. Equipo</b> para ver y bajar el mapa OSM.';
+      }
+    });
+
+    baseTileLayer.addTo(map);
+  }
+
+  async function scanSdCard() {
+    if (!sdRootHandle) return;
+    existingTiles.clear();
+    dirHandleCache.clear();
+    layerStats = {
+      osm: { count: 0, zooms: new Map() },
+      topo: { count: 0, zooms: new Map() },
+      custom: { count: 0, zooms: new Map() }
+    };
+
+    await loadConfigFromSd();
+    log('Escaneando /maps/osm, /maps/topo y /maps/custom en SD...', '#00d8ff');
+
+    try {
+      const mapsDir = await sdRootHandle.getDirectoryHandle('maps', { create: false });
+      for (const lyr of ['osm', 'topo', 'custom']) {
+        try {
+          const lyrDir = await mapsDir.getDirectoryHandle(lyr, { create: false });
+          await scanLayerDirectory(lyrDir, lyr, layerStats[lyr]);
+        } catch (_) {}
+      }
+    } catch (_) {}
+
+    renderInventoryUI();
+    recalculateAndDrawGrid();
+    log(`Escaneo SD completo: ${existingTiles.size} teselas totales.`, '#10b981');
+  }
+
+  async function scanLayerDirectory(dirHandle, targetLayerName, statObj) {
+    for await (const [zName, zHandle] of dirHandle.entries()) {
+      if (zHandle.kind !== 'directory') continue;
+      const z = parseInt(zName, 10);
+      if (isNaN(z)) continue;
+      let zCount = statObj.zooms.get(z) || 0;
+
+      for await (const [xName, xHandle] of zHandle.entries()) {
+        if (xHandle.kind !== 'directory') continue;
+        const x = parseInt(xName, 10);
+        if (isNaN(x)) continue;
+
+        for await (const [yFile, fHandle] of xHandle.entries()) {
+          if (fHandle.kind !== 'file' || !yFile.endsWith('.rgb565')) continue;
+          const y = parseInt(yFile.replace('.rgb565', ''), 10);
+          if (isNaN(y)) continue;
+
+          const key = `${targetLayerName}/${z}/${x}/${y}`;
+          if (!existingTiles.has(key)) {
+            existingTiles.add(key);
+            statObj.count++;
+            zCount++;
+          }
+        }
+      }
+      if (zCount > 0) statObj.zooms.set(z, zCount);
+    }
+  }
+
+  function renderInventoryUI() {
+    const container = document.getElementById('inventoryList');
+    container.innerHTML = '';
+
+    const defs = [
+      { id: 'osm', label: 'OSM / Calles (/maps/osm)', stat: layerStats.osm },
+      { id: 'topo', label: 'Topo / Relieve (/maps/topo)', stat: layerStats.topo },
+      { id: 'custom', label: 'Custom (/maps/custom)', stat: layerStats.custom }
+    ];
+
+    for (const d of defs) {
+      const mb = ((d.stat.count * 131072) / (1024 * 1024)).toFixed(1);
+      const item = document.createElement('div');
+      item.className = 'layer-item';
+
+      const head = document.createElement('div');
+      head.className = 'layer-head';
+      head.innerHTML = `
+        <span>${d.label}</span>
+        <span style="color:var(--cyan); font-size:11px;">${d.stat.count} tiles (${mb} MB)</span>
+      `;
+
+      const actions = document.createElement('div');
+      actions.style.display = 'flex';
+      actions.style.justifyContent = 'space-between';
+      actions.style.alignItems = 'center';
+      actions.style.gap = '6px';
+
+      const badges = document.createElement('div');
+      badges.className = 'zoom-badges';
+
+      const sortedZooms = Array.from(d.stat.zooms.keys()).sort((a, b) => a - b);
+      if (sortedZooms.length === 0) {
+        badges.innerHTML = `<span style="font-size:10px; color:var(--muted);">Vacio</span>`;
+      } else {
+        for (const z of sortedZooms) {
+          const cnt = d.stat.zooms.get(z);
+          const b = document.createElement('span');
+          b.className = 'z-badge';
+          b.innerHTML = `Z${z}:${cnt} <button title="Borrar Zoom ${z}" onclick="deleteZoomLevel('${d.id}', ${z})">x</button>`;
+          badges.appendChild(b);
+        }
+      }
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'sm danger';
+      delBtn.textContent = 'Vaciar';
+      delBtn.disabled = d.stat.count === 0;
+      delBtn.onclick = () => deleteEntireLayer(d.id);
+
+      actions.appendChild(badges);
+      actions.appendChild(delBtn);
+      item.appendChild(head);
+      item.appendChild(actions);
+      container.appendChild(item);
+    }
+  }
+
+  async function deleteZoomLevel(layerId, z) {
+    if (!sdRootHandle || isDownloading) return;
+    if (!confirm(`¿Eliminar todos los tiles de Zoom ${z} en ${layerId.toUpperCase()}?`)) return;
+    try {
+      const mapsDir = await sdRootHandle.getDirectoryHandle('maps');
+      const targetDir = await mapsDir.getDirectoryHandle(layerId);
+      await targetDir.removeEntry(String(z), { recursive: true });
+      log(`Eliminado Zoom ${z} de ${layerId}.`, '#f59e0b');
+      await scanSdCard();
+    } catch (err) {
+      log(`Error al borrar Z${z}: ${err.message}`, '#ef4444');
+    }
+  }
+
+  async function deleteEntireLayer(layerId) {
+    if (!sdRootHandle || isDownloading) return;
+    if (!confirm(`¿Vaciar completamente la capa ${layerId.toUpperCase()} de la MicroSD?`)) return;
+    try {
+      const mapsDir = await sdRootHandle.getDirectoryHandle('maps');
+      await mapsDir.removeEntry(layerId, { recursive: true });
+      log(`Capa ${layerId} eliminada de la MicroSD.`, '#f59e0b');
+      await scanSdCard();
+    } catch (err) {
+      log(`Error al vaciar capa: ${err.message}`, '#ef4444');
+    }
+  }
+
+  function computePlanTiles() {
+    const targetLayer = document.getElementById('selLayer').value;
+    const bounds = getSelectedBounds();
+    let zMin = parseInt(document.getElementById('numZMin').value, 10) || 10;
+    let zMax = parseInt(document.getElementById('numZMax').value, 10) || 14;
+    if (zMax < zMin) zMax = zMin;
+
+    areaRectLayer.setBounds([
+      [bounds.minLat, bounds.minLon],
+      [bounds.maxLat, bounds.maxLon]
+    ]);
+
+    const missingList = [];
+    let totalCount = 0;
+    let presentCount = 0;
+
+    for (let z = zMin; z <= zMax; z++) {
+      const p0 = latLonToTile(bounds.maxLat, bounds.minLon, z);
+      const p1 = latLonToTile(bounds.minLat, bounds.maxLon, z);
+      const x0 = Math.min(p0.x, p1.x), x1 = Math.max(p0.x, p1.x);
+      const y0 = Math.min(p0.y, p1.y), y1 = Math.max(p0.y, p1.y);
+
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          totalCount++;
+          const key = `${targetLayer}/${z}/${x}/${y}`;
+          if (existingTiles.has(key)) {
+            presentCount++;
+          } else {
+            missingList.push({ layer: targetLayer, z, x, y });
+          }
+        }
+      }
+    }
+
+    document.getElementById('stTotal').textContent = totalCount;
+    document.getElementById('stPresent').textContent = presentCount;
+    document.getElementById('stMissing').textContent = missingList.length;
+    const missMb = ((missingList.length * 131072) / (1024 * 1024)).toFixed(1);
+    document.getElementById('stSizeInfo').textContent =
+      `Tamano estimado descarga faltante: ${missMb} MB (${missingList.length} tiles)`;
+
+    document.getElementById('btnDownload').disabled = (!sdRootHandle || missingList.length === 0 || isDownloading);
+    return { bounds, missingList, targetLayer, zMin, zMax };
+  }
+
+  function recalculateAndDrawGrid() {
+    const plan = computePlanTiles();
+    gridOverlayGroup.clearLayers();
+    if (!document.getElementById('chkShowGrid').checked) return;
+
+    const gridZoomSel = document.getElementById('selGridZoom').value;
+    let visZ = gridZoomSel === 'auto'
+      ? Math.min(plan.zMax, Math.max(plan.zMin, map.getZoom()))
+      : parseInt(gridZoomSel, 10);
+
+    const p0 = latLonToTile(plan.bounds.maxLat, plan.bounds.minLon, visZ);
+    const p1 = latLonToTile(plan.bounds.minLat, plan.bounds.maxLon, visZ);
+    const x0 = Math.min(p0.x, p1.x), x1 = Math.max(p0.x, p1.x);
+    const y0 = Math.min(p0.y, p1.y), y1 = Math.max(p0.y, p1.y);
+
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 450) return;
+
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const nw = tileToLatLon(x, y, visZ);
+        const se = tileToLatLon(x + 1, y + 1, visZ);
+        const key = `${plan.targetLayer}/${visZ}/${x}/${y}`;
+        const exists = existingTiles.has(key);
+
+        const rect = L.rectangle([[se.lat, nw.lon], [nw.lat, se.lon]], {
+          color: exists ? '#10b981' : '#f59e0b',
+          weight: 1,
+          dashArray: exists ? null : '3, 3',
+          fillColor: exists ? '#10b981' : '#f59e0b',
+          fillOpacity: exists ? 0.22 : 0.12
+        });
+
+        if (exists) {
+          rect.on('click', () => inspectSdTile(plan.targetLayer, visZ, x, y));
+        }
+        gridOverlayGroup.addLayer(rect);
+      }
+    }
+  }
+
+  async function inspectSdTile(layer, z, x, y) {
+    if (!sdRootHandle) return;
+    try {
+      const d1 = await sdRootHandle.getDirectoryHandle('maps');
+      const d2 = await d1.getDirectoryHandle(layer);
+      const d3 = await d2.getDirectoryHandle(String(z));
+      const d4 = await d3.getDirectoryHandle(String(x));
+      const fileHandle = await d4.getFileHandle(`${y}.rgb565`);
+
+      const file = await fileHandle.getFile();
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (buf.length !== 131072) return;
+
+      const canvas = document.getElementById('previewCanvas');
+      const ctx = canvas.getContext('2d');
+      const imgData = ctx.createImageData(256, 256);
+      const rgba = imgData.data;
+
+      for (let i = 0, j = 0; i < 131072; i += 2, j += 4) {
+        const rgb565 = (buf[i] << 8) | buf[i + 1];
+        rgba[j] = ((rgb565 >> 11) & 0x1F) * 255 / 31;
+        rgba[j + 1] = ((rgb565 >> 5) & 0x3F) * 255 / 63;
+        rgba[j + 2] = (rgb565 & 0x1F) * 255 / 31;
+        rgba[j + 3] = 255;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      document.getElementById('previewTitle').textContent = `${layer.toUpperCase()} Z:${z} (${x}, ${y})`;
+      document.getElementById('previewBox').style.display = 'flex';
+    } catch (err) {
+      log(`No se pudo previsualizar tile: ${err.message}`, '#ef4444');
+    }
+  }
+
+  async function getOrCreateDirChain(layer, z, x) {
+    const cacheKey = `${layer}/${z}/${x}`;
+    if (dirHandleCache.has(cacheKey)) return dirHandleCache.get(cacheKey);
+    const mapsDir = await sdRootHandle.getDirectoryHandle('maps', { create: true });
+    const lyrDir = await mapsDir.getDirectoryHandle(layer, { create: true });
+    const zDir = await lyrDir.getDirectoryHandle(String(z), { create: true });
+    const xDir = await zDir.getDirectoryHandle(String(x), { create: true });
+    dirHandleCache.set(cacheKey, xDir);
+    return xDir;
+  }
+
+  const offCanvas = document.createElement('canvas');
+  offCanvas.width = 256;
+  offCanvas.height = 256;
+  const offCtx = offCanvas.getContext('2d', { willReadFrequently: true });
+
+  async function downloadAndSaveTile(item) {
+    const url = getLayerTileUrl(item.layer, item.z, item.x, item.y);
+    const resp = await fetch(url, { mode: 'cors', referrerPolicy: 'no-referrer' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+    const blob = await resp.blob();
+    const bmp = await createImageBitmap(blob);
+    offCtx.clearRect(0, 0, 256, 256);
+    offCtx.drawImage(bmp, 0, 0, 256, 256);
+    bmp.close();
+
+    const rgba = offCtx.getImageData(0, 0, 256, 256).data;
+    const rgb565Buf = new Uint8Array(256 * 256 * 2);
+
+    for (let i = 0, j = 0; i < rgba.length; i += 4, j += 2) {
+      const val = ((rgba[i] & 0xF8) << 8) | ((rgba[i + 1] & 0xFC) << 3) | (rgba[i + 2] >> 3);
+      rgb565Buf[j] = (val >> 8) & 0xFF;
+      rgb565Buf[j + 1] = val & 0xFF;
+    }
+
+    const xDir = await getOrCreateDirChain(item.layer, item.z, item.x);
+    const fileHandle = await xDir.getFileHandle(`${item.y}.rgb565`, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(rgb565Buf);
+    await writable.close();
+
+    existingTiles.add(`${item.layer}/${item.z}/${item.x}/${item.y}`);
+  }
+
+  async function runTileDownloadQueue(missingItems) {
+    const queue = [...missingItems];
+    if (queue.length === 0) return;
+
+    isDownloading = true;
+    abortDownload = false;
+    document.getElementById('btnDownload').disabled = true;
+    document.getElementById('btnStop').disabled = false;
+
+    const total = queue.length;
+    let done = 0;
+    let errors = 0;
+
+    log(`Descargando ${total} tiles en /maps/${queue[0].layer}...`, '#00d8ff');
+
+    async function worker() {
+      while (queue.length > 0 && !abortDownload) {
+        const item = queue.shift();
+        try {
+          await downloadAndSaveTile(item);
+          done++;
+        } catch (err) {
+          errors++;
+          log(`Fallo Z${item.z}/${item.x}/${item.y}: ${err.message}`, '#ef4444');
+        }
+        const pct = Math.round(((done + errors) / total) * 100);
+        document.getElementById('progBar').style.width = `${pct}%`;
+        document.getElementById('progText').textContent =
+          `Progreso: ${done}/${total} guardados (${errors} errores) - ${pct}%`;
+        await new Promise((r) => setTimeout(r, 85));
+      }
+    }
+
+    await Promise.all([worker(), worker()]);
+
+    isDownloading = false;
+    document.getElementById('btnStop').disabled = true;
+    log(abortDownload ? 'Descarga detenida.' : `Descarga finalizada: ${done} teselas escritas.`, '#10b981');
+    await scanSdCard();
+  }
+
+  document.getElementById('btnDownload').addEventListener('click', async () => {
+    if (!sdRootHandle || isDownloading) return;
+    const lyr = document.getElementById('selLayer').value;
+    const customStyle = document.getElementById('selCustomStyle').value;
+    const apiKey = document.getElementById('cfgApiKey').value.trim();
+
+    if (lyr === 'custom' && customStyle !== 'custom_url' && !apiKey) {
+      alert('Ingresa tu API Key de Thunderforest en la pestana "1. Equipo" antes de descargar.');
+      return;
+    }
+    if (lyr === 'custom' && customStyle === 'custom_url' && !document.getElementById('txtCustomUrl').value.trim()) {
+      alert('Ingresa la URL XYZ personalizada antes de descargar.');
+      return;
+    }
+
+    const plan = computePlanTiles();
+    await runTileDownloadQueue(plan.missingList);
+  });
+
+  document.getElementById('btnStop').addEventListener('click', () => {
+    abortDownload = true;
+    document.getElementById('btnStop').disabled = true;
+  });
+
+  document.getElementById('btnPickSd').addEventListener('click', async () => {
+    try {
+      sdRootHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      document.getElementById('sdStatusBadge').textContent = `SD: ${sdRootHandle.name}`;
+      document.getElementById('sdStatusBadge').style.color = 'var(--green)';
+      document.getElementById('btnRescan').disabled = false;
+      document.getElementById('btnSaveConfigOnly').disabled = false;
+      document.getElementById('btnQuickProvision').disabled = false;
+      await scanSdCard();
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        log(`Error accediendo a carpeta: ${err.message}`, '#ef4444');
+      }
+    }
+  });
+
+  document.getElementById('btnRescan').addEventListener('click', scanSdCard);
+
+  document.getElementById('selLayer').addEventListener('change', () => {
+    saveConfigToLocalStorage();
+    updateMapPreviewLayer();
+    recalculateAndDrawGrid();
+  });
+
+  document.getElementById('selCustomStyle').addEventListener('change', () => {
+    saveConfigToLocalStorage();
+    updateMapPreviewLayer();
+  });
+
+  document.getElementById('txtCustomUrl').addEventListener('change', () => {
+    saveConfigToLocalStorage();
+    updateMapPreviewLayer();
+  });
+
+  document.getElementById('selRegion').addEventListener('change', (e) => {
+    if (e.target.value === 'cfg_pos') {
+      const lat = parseFloat(document.getElementById('cfgLat').value) || -33.4489;
+      const lon = parseFloat(document.getElementById('cfgLon').value) || -70.6693;
+      map.setView([lat, lon], 12);
+    } else if (e.target.value !== 'map_center') {
+      const [lat, lon] = e.target.value.split(',').map(Number);
+      map.setView([lat, lon], 12);
+    }
+    recalculateAndDrawGrid();
+  });
+
+  ['selRadius', 'numZMin', 'numZMax', 'selGridZoom', 'chkShowGrid'].forEach((id) => {
+    document.getElementById(id).addEventListener('change', recalculateAndDrawGrid);
+  });
+
+  map.on('moveend', recalculateAndDrawGrid);
+
+  // =========================================================================
+  // FLASHEADOR FIRMWARE USB-C (WEB SERIAL + ESPTOOL-JS)
+  // =========================================================================
+  document.getElementById('selBinSource').addEventListener('change', (e) => {
+    const isGh = e.target.value === 'github';
+    document.getElementById('ghSourceWrap').style.display = isGh ? 'block' : 'none';
+    document.getElementById('localBinWrap').style.display = isGh ? 'none' : 'block';
+  });
+  
+  document.getElementById('fileLocalBin').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const isMerged = file.name.toLowerCase().includes('merged');
+    document.getElementById('selFlashOffset').value = isMerged ? '0x0' : '0x10000';
+  });
+
+  function arrayBufferToBinaryString(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return bin;
+  }
+
+  document.getElementById('btnFlashUsb').addEventListener('click', async () => {
+    if (!('serial' in navigator)) {
+      alert('Tu navegador no soporta Web Serial API. Usa Google Chrome, Brave o Edge.');
+      return;
+    }
+
+    const btn = document.getElementById('btnFlashUsb');
+    const statusEl = document.getElementById('flashProgText');
+    const barEl = document.getElementById('flashProgBar');
+    btn.disabled = true;
+
+    try {
+      let binBuffer = null;
+      const srcMode = document.getElementById('selBinSource').value;
+
+      if (srcMode === 'local') {
+        const fInput = document.getElementById('fileLocalBin');
+        if (!fInput.files || fInput.files.length === 0) {
+          throw new Error('Selecciona primero un archivo .bin local.');
+        }
+        binBuffer = await fInput.files[0].arrayBuffer();
+        log(`Binario local cargado: ${fInput.files[0].name} (${(binBuffer.byteLength / 1024).toFixed(0)} KB)`, '#00d8ff');
+      } else {
+        const repo = document.getElementById('txtGhRepo').value.trim();
+        statusEl.textContent = `Consultando ultimo release de ${repo}...`;
+        const relResp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`);
+        if (!relResp.ok) throw new Error(`No se encontro release en GitHub (HTTP ${relResp.status}).`);
+        const relJson = await relResp.json();
+        const binAsset = (relJson.assets || []).find((a) => a.name.endsWith('.bin'));
+        if (!binAsset) throw new Error('El release no contiene archivos .bin adjuntos.');
+
+        statusEl.textContent = `Descargando ${binAsset.name}...`;
+        log(`Descargando ${binAsset.name} (${relJson.tag_name})...`, '#00d8ff');
+        const dlResp = await fetch(binAsset.browser_download_url);
+        if (!dlResp.ok) throw new Error(`Error descargando binario (HTTP ${dlResp.status}).`);
+        binBuffer = await dlResp.arrayBuffer();
+      }
+
+      statusEl.textContent = 'Cargando motor esptool-js...';
+      const { ESPLoader, Transport } = await import('https://esm.sh/esptool-js@0.4.5');
+
+      const port = await navigator.serial.requestPort();
+      const transport = new Transport(port, true);
+      const baud = parseInt(document.getElementById('selFlashBaud').value, 10);
+      const offset = parseInt(document.getElementById('selFlashOffset').value, 16);
+
+      const loader = new ESPLoader({
+        transport,
+        baudrate: baud,
+        terminal: {
+          clean() {},
+          writeLine(data) { log(data); },
+          write() {}
+        }
+      });
+
+      statusEl.textContent = 'Sincronizando con ESP32-S3...';
+      await loader.main();
+
+      const bstr = arrayBufferToBinaryString(binBuffer);
+      statusEl.textContent = 'Escribiendo memoria Flash...';
+
+      await loader.writeFlash({
+        fileArray: [{ data: bstr, address: offset }],
+        flashSize: 'keep',
+        eraseAll: false,
+        compress: true,
+        reportProgress: (_idx, written, total) => {
+          const pct = Math.round((written / total) * 100);
+          barEl.style.width = `${pct}%`;
+          statusEl.textContent = `Flasheando: ${pct}% (${Math.round(written / 1024)} / ${Math.round(total / 1024)} KB)`;
+        }
+      });
+
+      await loader.hardReset();
+      await transport.disconnect();
+
+      barEl.style.width = '100%';
+      statusEl.textContent = 'Firmware actualizado y T-Deck reiniciado.';
+      log('Flasheo completado con exito.', '#10b981');
+    } catch (err) {
+      statusEl.textContent = `Error: ${err.message}`;
+      log(`Error flasheo USB: ${err.message}`, '#ef4444');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // =========================================================================
+  // INICIALIZACIÓN (RECUPERAR PREFERENCIAS LOCALSTORAGE Y RENDERIZAR MAPA)
+  // =========================================================================
+  try {
+    const cachedCfg = JSON.parse(localStorage.getItem('3eap_tdeck_cfg') || 'null');
+    if (cachedCfg) {
+      applyConfigObjectToForm(cachedCfg);
+    } else {
+      updateMapPreviewLayer();
+    }
+  } catch (_) {
+    updateMapPreviewLayer();
+  }
+  recalculateAndDrawGrid();
+</script>
+</body>
+</html>

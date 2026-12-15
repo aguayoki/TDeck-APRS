@@ -1,0 +1,829 @@
+#include "UIManager.h"
+#include "pin_config.h"
+#include <Wire.h>
+
+void UIManager::pollKeyboard() {
+    static uint32_t lastKbPollMs = 0;
+    static uint32_t lastLockNoticeMs = 0;
+    uint32_t now = millis();
+    if (now - lastKbPollMs < 25) return;
+    lastKbPollMs = now;
+
+    Wire.requestFrom((uint8_t)KEYBOARD_I2C_ADDR, (uint8_t)1);
+    if (Wire.available()) {
+        char c = (char)Wire.read();
+        if (c != 0) {
+            if (_screenAsleep) {
+                wakeScreen();
+                return;
+            }
+            if (_state->deviceLocked) {
+                if (now - lastLockNoticeMs > 2000) {
+                    lastLockNoticeMs = now;
+                    showToast("Bloqueado: clic TB 1.5s");
+                }
+                return;
+            }
+            registerActivity();
+            handleCharInput(c);
+        }
+    }
+}
+
+void UIManager::handleCharInput(char c) {
+    if (_currentView == ActiveView::SETTINGS && _editingSetting) {
+        bool isNumericRow = (_settingsRow >= SET_MAN_LAT && _settingsRow <= SET_MAN_ALT);
+        size_t maxLen = (_settingsRow == SET_CALLSIGN) ? 9 :
+                        (_settingsRow == SET_MAN_GRID ? 6 :
+                        (_settingsRow == SET_COMMENT ? 42 :
+                        (_settingsRow == SET_MAP_API_KEY ? 46 : (isNumericRow ? 11 : 32))));
+
+        if (c == '\r' || c == '\n') {
+            commitEditingSetting();
+        } else if (c == '\b' || c == 0x7F) {
+            if (_settingEditBuf.length() > 0) {
+                _settingEditBuf.remove(_settingEditBuf.length() - 1);
+                _needsFullRedraw = true;
+            }
+        } else if (isNumericRow) {
+            if (((c >= '0' && c <= '9') || c == '-' || c == '.') && _settingEditBuf.length() < maxLen) {
+                _settingEditBuf += c;
+                _needsFullRedraw = true;
+            }
+        } else if (c >= 32 && c <= 126 && _settingEditBuf.length() < maxLen) {
+            char ch = (_settingsRow == SET_CALLSIGN) ? (char)toupper(c) : c;
+            _settingEditBuf += ch;
+            _needsFullRedraw = true;
+        }
+        return;
+    }
+
+    if ((_currentView == ActiveView::MESSAGING || _currentView == ActiveView::CHAT_INBOX) && _editingPeer) {
+        if (c == '\r' || c == '\n' || c == '\t') {
+            commitEditingPeer();
+        } else if (c == '\b' || c == 0x7F) {
+            if (_peerEditBuf.length() > 0) {
+                _peerEditBuf.remove(_peerEditBuf.length() - 1);
+                _needsFullRedraw = true;
+            }
+        } else if (((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '-') && _peerEditBuf.length() < 9) {
+            _peerEditBuf += (char)toupper(c);
+            _needsFullRedraw = true;
+        }
+        return;
+    }
+
+    if (_currentView == ActiveView::MESSAGING) {
+        if (c == '@' || c == '\t') {
+            startEditingPeer();
+            return;
+        }
+
+        if (c == '\r' || c == '\n') {
+            sendCurrentMessage();
+            return;
+        } else if (c == '\b' || c == 0x7F) {
+            if (_composeText.length() > 0) {
+                _composeText.remove(_composeText.length() - 1);
+                _needsFullRedraw = true;
+            }
+            return;
+        } else if (c >= 32 && c <= 126 && _composeText.length() < 65) {
+            if (_composeText.length() == 0 && c >= '1' && c <= '5') {
+                if (c == '1') _currentView = ActiveView::MAIN_TRACKER;
+                else if (c == '2') _currentView = ActiveView::STATION_LIST;
+                else if (c == '3') openChatInbox();
+                else if (c == '4') _currentView = ActiveView::TACTICAL_MAP;
+                else if (c == '5') _currentView = ActiveView::MENU_SCREEN;
+                _needsFullRedraw = true;
+                return;
+            }
+            _composeText += c;
+            _needsFullRedraw = true;
+            return;
+        }
+    }
+
+    if (_currentView == ActiveView::TACTICAL_MAP) {
+        char upChar = toupper(c);
+        if ((upChar == 'I' || c == '+' || c == '=') && _mapZoom < 16) {
+            _mapZoom++;
+            _needsFullRedraw = true;
+            return;
+        } else if ((upChar == 'O' || c == '-' || c == '_') && _mapZoom > 10) {
+            _mapZoom--;
+            _needsFullRedraw = true;
+            return;
+        } else if (upChar == 'L') {
+            _state->mapLayer = (MapLayer)(((int)_state->mapLayer + 1) % 3);
+            clearTileAndMissingCache();
+            _config->save(*_state);
+            showToast(_maps->getLayerName(_state->mapLayer));
+            return;
+        } else if (c == ' ' || c == '0') {
+            _mapPanX = 0;
+            _mapPanY = 0;
+            _selectedMapCallsign[0] = '\0';
+            showToast("Mapa centrado en ubicacion");
+            return;
+        }
+    }
+
+    switch (toupper(c)) {
+        case '1':
+        case 'H':
+            _currentView = ActiveView::MAIN_TRACKER;
+            _stationActionModal = false;
+            _sosConfirmModal = false;
+            _wifiScanModal = false;
+            _editingSetting = false;
+            _needsFullRedraw = true;
+            break;
+        case '2':
+        case 'L':
+            _currentView = ActiveView::STATION_LIST;
+            _selectedStationIdx = 0;
+            _stationActionModal = false;
+            _needsFullRedraw = true;
+            break;
+        case '3':
+        case 'C':
+            openChatInbox();
+            break;
+        case '4':
+        case 'M':
+            _currentView = ActiveView::TACTICAL_MAP;
+            _selectedMapCallsign[0] = '\0';
+            _needsFullRedraw = true;
+            break;
+        case '5':
+        case 'S':
+            _currentView = ActiveView::MENU_SCREEN;
+            _editingSetting = false;
+            _sosConfirmModal = false;
+            _wifiScanModal = false;
+            _needsFullRedraw = true;
+            break;
+        case 'P':
+            captureScreenshotToSd();
+            break;
+        case 'Q':
+            recordQsoStartTime();
+            break;
+        case 'X':
+            if (_state->hasTarget) {
+                clearNavigationTarget();
+                showToast("Target cancelado");
+            }
+            break;
+        case 'Z':
+            sleepScreenNow();
+            break;
+        case 'T':
+            if (_config->isUnconfiguredCallsign(*_state)) {
+                showToast("Configura tu indicativo primero");
+            } else if (_transport->sendPositionBeacon()) {
+                if (_audio) _audio->play(TonePattern::TX_CLICK);
+                showToast("Baliza TX enviada");
+            } else {
+                showToast("Sin ubicacion valida para TX");
+            }
+            break;
+        case 'W': {
+            int next = ((int)_state->transportMode + 1) % 3;
+            _state->transportMode = (TransportMode)next;
+            _config->save(*_state);
+            _needsFullRedraw = true;
+            break;
+        }
+    }
+}
+
+void UIManager::pollTrackball() {
+    int up = digitalRead(TRACKBALL_UP);
+    int down = digitalRead(TRACKBALL_DOWN);
+    int left = digitalRead(TRACKBALL_LEFT);
+    int right = digitalRead(TRACKBALL_RIGHT);
+    int click = digitalRead(TRACKBALL_CLICK);
+
+    uint32_t now = millis();
+    static uint32_t lastMoveMs = 0;
+    static uint32_t lastClickMs = 0;
+    static uint32_t clickDownMs = 0;
+    static bool longPressHandled = false;
+    static bool tbClickSeenHigh = false;
+    static uint32_t lastLockNoticeMs = 0;
+
+    if (click == HIGH) {
+        tbClickSeenHigh = true;
+    }
+
+    if (click == LOW && tbClickSeenHigh) {
+        if (_prevTbClick == HIGH) {
+            clickDownMs = now;
+            longPressHandled = false;
+            if (_screenAsleep) {
+                wakeScreen();
+            }
+        } else if (!longPressHandled && (now - clickDownMs >= 1500UL)) {
+            longPressHandled = true;
+            registerActivity();
+            _state->deviceLocked = !_state->deviceLocked;
+            if (_audio) _audio->play(TonePattern::TX_CLICK);
+            showToast(_state->deviceLocked ? "BLOQUEADO (TB 1.5s)" : "DESBLOQUEADO");
+            _needsFullRedraw = true;
+        }
+    }
+
+    bool anyMove = (up != _prevTbUp) || (down != _prevTbDown) ||
+                   (left != _prevTbLeft) || (right != _prevTbRight);
+
+    if (anyMove && _screenAsleep) {
+        _prevTbUp = up; _prevTbDown = down;
+        _prevTbLeft = left; _prevTbRight = right;
+        _prevTbClick = click;
+        wakeScreen();
+        return;
+    }
+
+    if (_state->deviceLocked) {
+        if (anyMove) {
+            _prevTbUp = up; _prevTbDown = down;
+            _prevTbLeft = left; _prevTbRight = right;
+            if (now - lastLockNoticeMs > 2000) {
+                lastLockNoticeMs = now;
+                showToast("Bloqueado: clic TB 1.5s");
+            }
+        }
+        _prevTbClick = click;
+        return;
+    }
+
+    if (left != _prevTbLeft) {
+        _prevTbLeft = left;
+        if (now - lastMoveMs > 130) {
+            lastMoveMs = now;
+            registerActivity();
+            if (_sosConfirmModal) {
+                _sosConfirmOption = 0;
+            } else if (_stationActionModal) {
+                _stationActionOption = (_stationActionOption + 2) % 3;
+            } else if (_wifiScanModal) {
+                _wifiTargetSlot = (_wifiTargetSlot + 2) % 3;
+            } else if (_newChatModal) {
+                if (_newChatBotIdx > 0) _newChatBotIdx--;
+            } else {
+                switch (_currentView) {
+                    case ActiveView::MAIN_TRACKER:
+                        if (_state->operatingMode == OperatingMode::BIKE) {
+                            _state->bikeShowSpeed = !_state->bikeShowSpeed;
+                        }
+                        break;
+                    case ActiveView::STATION_LIST:
+                        _stationFilter = (StationFilter)(((int)_stationFilter + 5) % 6);
+                        _selectedStationIdx = 0;
+                        break;
+                    case ActiveView::TACTICAL_MAP:
+                        _mapPanX -= 64;
+                        _selectedMapCallsign[0] = '\0';
+                        break;
+                    case ActiveView::SETTINGS:
+                        if (!_editingSetting) cycleSettingValue(-1);
+                        break;
+                    default: break;
+                }
+            }
+            _needsFullRedraw = true;
+        }
+    }
+
+    if (right != _prevTbRight) {
+        _prevTbRight = right;
+        if (now - lastMoveMs > 130) {
+            lastMoveMs = now;
+            registerActivity();
+            if (_sosConfirmModal) {
+                _sosConfirmOption = 1;
+            } else if (_stationActionModal) {
+                _stationActionOption = (_stationActionOption + 1) % 3;
+            } else if (_wifiScanModal) {
+                _wifiTargetSlot = (_wifiTargetSlot + 1) % 3;
+            } else if (_newChatModal) {
+                if (_newChatBotIdx < kQuickBotCount) _newChatBotIdx++;
+            } else {
+                switch (_currentView) {
+                    case ActiveView::MAIN_TRACKER:
+                        if (_state->operatingMode == OperatingMode::BIKE) {
+                            _state->bikeShowSpeed = !_state->bikeShowSpeed;
+                        }
+                        break;
+                    case ActiveView::STATION_LIST:
+                        _stationFilter = (StationFilter)(((int)_stationFilter + 1) % 6);
+                        _selectedStationIdx = 0;
+                        break;
+                    case ActiveView::TACTICAL_MAP:
+                        _mapPanX += 64;
+                        _selectedMapCallsign[0] = '\0';
+                        break;
+                    case ActiveView::SETTINGS:
+                        if (!_editingSetting) cycleSettingValue(1);
+                        break;
+                    default: break;
+                }
+            }
+            _needsFullRedraw = true;
+        }
+    }
+
+    if (up != _prevTbUp) {
+        _prevTbUp = up;
+        if (now - lastMoveMs > 110) {
+            lastMoveMs = now;
+            registerActivity();
+            if (_sosConfirmModal) {
+                _sosConfirmOption = (_sosConfirmOption + 1) % 2;
+            } else if (_stationActionModal) {
+                _stationActionOption = (_stationActionOption + 2) % 3;
+            } else if (_wifiScanModal) {
+                if (_wifiScanRow > 0) _wifiScanRow--;
+            } else if (_newChatModal) {
+                if (_newChatBotIdx > 0) _newChatBotIdx--;
+            } else {
+                switch (_currentView) {
+                    case ActiveView::MAIN_TRACKER:
+                        if (_homeRxIdx > 0) _homeRxIdx--;
+                        break;
+                    case ActiveView::MENU_SCREEN:
+                        if (_menuRow > 0) _menuRow--;
+                        break;
+                    case ActiveView::STATION_LIST:
+                        if (_selectedStationIdx > 0) _selectedStationIdx--;
+                        break;
+                    case ActiveView::CHAT_INBOX:
+                        if (_inboxRow > 0) _inboxRow--;
+                        break;
+                    case ActiveView::MESSAGING:
+                        _chatScrollOffset++;
+                        break;
+                    case ActiveView::TACTICAL_MAP:
+                        _mapPanY -= 64;
+                        _selectedMapCallsign[0] = '\0';
+                        break;
+                    case ActiveView::SETTINGS:
+                        if (!_editingSetting && _settingsRow > 0) _settingsRow--;
+                        break;
+                    default: break;
+                }
+            }
+            _needsFullRedraw = true;
+        }
+    }
+
+    if (down != _prevTbDown) {
+        _prevTbDown = down;
+        if (now - lastMoveMs > 110) {
+            lastMoveMs = now;
+            registerActivity();
+            if (_sosConfirmModal) {
+                _sosConfirmOption = (_sosConfirmOption + 1) % 2;
+            } else if (_stationActionModal) {
+                _stationActionOption = (_stationActionOption + 1) % 3;
+            } else if (_wifiScanModal) {
+                if (_wifiScanRow + 1 < _scannedCount) _wifiScanRow++;
+            } else if (_newChatModal) {
+                if (_newChatBotIdx < kQuickBotCount) _newChatBotIdx++;
+            } else {
+                switch (_currentView) {
+                    case ActiveView::MAIN_TRACKER:
+                        if (_homeRxIdx + 1 < (int)_store->getStationCount()) _homeRxIdx++;
+                        break;
+                    case ActiveView::MENU_SCREEN:
+                        if (_menuRow < 4) _menuRow++;
+                        break;
+                    case ActiveView::STATION_LIST:
+                        if (_selectedStationIdx + 1 < (int)getFilteredStationCount()) _selectedStationIdx++;
+                        break;
+                    case ActiveView::CHAT_INBOX:
+                        if (_inboxRow + 1 < (int)_store->getConversationCount()) _inboxRow++;
+                        break;
+                    case ActiveView::MESSAGING:
+                        if (_chatScrollOffset > 0) _chatScrollOffset--;
+                        break;
+                    case ActiveView::TACTICAL_MAP:
+                        _mapPanY += 64;
+                        _selectedMapCallsign[0] = '\0';
+                        break;
+                    case ActiveView::SETTINGS:
+                        if (!_editingSetting && _settingsRow < (SET_TOTAL_COUNT - 1)) _settingsRow++;
+                        break;
+                    default: break;
+                }
+            }
+            _needsFullRedraw = true;
+        }
+    }
+
+    if (click == HIGH && _prevTbClick == LOW && !longPressHandled && tbClickSeenHigh) {
+        if (now - lastClickMs > 80) {
+            lastClickMs = now;
+            registerActivity();
+            if (_sosConfirmModal) {
+                if (_sosConfirmOption == 1) activateSosMode();
+                else _sosConfirmModal = false;
+            } else if (_stationActionModal) {
+                executeStationModalAction(_stationActionOption);
+            } else if (_wifiScanModal) {
+                _wifiScanModal = false;
+                if (_wifiScanRow < _scannedCount) {
+                    strncpy(_state->wifiSsids[_wifiTargetSlot], _scannedSsids[_wifiScanRow], 32);
+                    _state->wifiSsids[_wifiTargetSlot][32] = '\0';
+                    _config->save(*_state);
+                    _settingsRow = SET_W1_PASS + (_wifiTargetSlot * 2);
+                    startEditingSetting();
+                }
+            } else if (_newChatModal) {
+                _newChatModal = false;
+                if (_newChatBotIdx < kQuickBotCount) {
+                    selectChatPeer(kQuickBots[_newChatBotIdx]);
+                    _currentView = ActiveView::MESSAGING;
+                } else {
+                    startEditingPeer();
+                }
+            } else {
+                switch (_currentView) {
+                    case ActiveView::MAIN_TRACKER: {
+                        StationInfo st{};
+                        if (_store->getStation(_homeRxIdx, st)) {
+                            openStationModal(st);
+                        }
+                        break;
+                    }
+                    case ActiveView::MENU_SCREEN: {
+                        if (_menuRow == 0) { _currentView = ActiveView::STATION_LIST; _stationActionModal = false; }
+                        else if (_menuRow == 1) { openChatInbox(); }
+                        else if (_menuRow == 2) {
+                            if (_config->isUnconfiguredCallsign(*_state)) {
+                                showToast("Configura tu indicativo primero");
+                            } else if (_transport->sendPositionBeacon()) {
+                                if (_audio) _audio->play(TonePattern::TX_CLICK);
+                                showToast("Baliza TX enviada");
+                            } else {
+                                showToast("Sin ubicacion valida");
+                            }
+                        }
+                        else if (_menuRow == 3) { _currentView = ActiveView::SETTINGS; _settingsRow = 0; _editingSetting = false; }
+                        else if (_menuRow == 4) {
+                            if (_state->sosActive) deactivateSosMode();
+                            else { _sosConfirmModal = true; _sosConfirmOption = 0; }
+                        }
+                        break;
+                    }
+                    case ActiveView::STATION_LIST: {
+                        StationInfo st{};
+                        if (getFilteredStation(_selectedStationIdx, st)) {
+                            openStationModal(st);
+                        }
+                        break;
+                    }
+                    case ActiveView::CHAT_INBOX: {
+                        if (_editingPeer) {
+                            commitEditingPeer();
+                        } else {
+                            char peer[12], prev[44];
+                            uint16_t unread = 0;
+                            if (_store->getConversationSummary(_inboxRow, peer, sizeof(peer), prev, sizeof(prev), unread)) {
+                                selectChatPeer(peer);
+                                _currentView = ActiveView::MESSAGING;
+                            } else {
+                                _newChatModal = true;
+                                _newChatBotIdx = 0;
+                            }
+                        }
+                        break;
+                    }
+                    case ActiveView::MESSAGING: {
+                        if (_editingPeer) commitEditingPeer();
+                        else if (_composeText.length() > 0) sendCurrentMessage();
+                        else startEditingPeer();
+                        break;
+                    }
+                    case ActiveView::TACTICAL_MAP: {
+                        _mapPanX = 0;
+                        _mapPanY = 0;
+                        _selectedMapCallsign[0] = '\0';
+                        showToast("Mapa centrado en ubicacion");
+                        break;
+                    }
+                    case ActiveView::SETTINGS: {
+                        if (_editingSetting) commitEditingSetting();
+                        else cycleSettingValue(1);
+                        break;
+                    }
+                }
+            }
+            _needsFullRedraw = true;
+        }
+    }
+    _prevTbClick = click;
+}
+
+void UIManager::pollTouch() {
+    Wire.beginTransmission(TOUCH_I2C_ADDR);
+    Wire.write(0x81);
+    Wire.write(0x4E);
+    if (Wire.endTransmission() != 0) return;
+
+    Wire.requestFrom((uint8_t)TOUCH_I2C_ADDR, (uint8_t)1);
+    if (!Wire.available()) return;
+    uint8_t status = Wire.read();
+    uint8_t points = status & 0x0F;
+
+    if ((status & 0x80) && points > 0) {
+        Wire.beginTransmission(TOUCH_I2C_ADDR);
+        Wire.write(0x81);
+        Wire.write(0x50);
+        Wire.endTransmission();
+
+        Wire.requestFrom((uint8_t)TOUCH_I2C_ADDR, (uint8_t)4);
+        if (Wire.available() == 4) {
+            uint16_t rawX = Wire.read() | (Wire.read() << 8);
+            uint16_t rawY = Wire.read() | (Wire.read() << 8);
+            int tx = rawY;
+            int ty = 240 - rawX;
+
+            static uint32_t lastTouch = 0;
+            static uint32_t lastLockNoticeMs = 0;
+            uint32_t now = millis();
+
+            if (now - lastTouch > 260) {
+                lastTouch = now;
+
+                if (_screenAsleep) {
+                    wakeScreen();
+                } else if (_state->deviceLocked) {
+                    if (now - lastLockNoticeMs > 2000) {
+                        lastLockNoticeMs = now;
+                        showToast("Bloqueado: clic TB 1.5s");
+                    }
+                } else {
+                    registerActivity();
+
+                    int callW = (int)strlen(_state->activeCallsign) * 6;
+                    int msgX = 3 + callW + 2 + 18;
+
+                    if (ty <= 23) {
+                        if (tx < msgX - 2) {
+                            _stationActionModal = false;
+                            _sosConfirmModal = false;
+                            _wifiScanModal = false;
+                            _newChatModal = false;
+                            _editingPeer = false;
+                            _editingSetting = false;
+                            _currentView = ActiveView::MAIN_TRACKER;
+                            _needsFullRedraw = true;
+                        } else if (tx <= msgX + 36) {
+                            openChatInbox();
+                        } else if (tx >= 124 && tx <= 196) {
+                            recordQsoStartTime();
+                        }
+                    } else if (_sosConfirmModal) {
+                        if (ty >= 122 && ty <= 164) {
+                            if (tx >= 20 && tx <= 152) _sosConfirmModal = false;
+                            else if (tx >= 168 && tx <= 300) activateSosMode();
+                        }
+                        _needsFullRedraw = true;
+                    } else if (_wifiScanModal) {
+                        if (ty >= 26 && ty <= 44 && tx >= 20 && tx <= 300) {
+                            _wifiTargetSlot = (_wifiTargetSlot + 1) % 3;
+                        } else if (ty >= 48 && ty <= 186 && tx >= 24 && tx <= 296) {
+                            int r = (ty - 48) / 23;
+                            if (r >= 0 && r < _scannedCount) {
+                                _wifiScanModal = false;
+                                strncpy(_state->wifiSsids[_wifiTargetSlot], _scannedSsids[r], 32);
+                                _state->wifiSsids[_wifiTargetSlot][32] = '\0';
+                                _config->save(*_state);
+                                _settingsRow = SET_W1_PASS + (_wifiTargetSlot * 2);
+                                startEditingSetting();
+                            }
+                        } else {
+                            _wifiScanModal = false;
+                        }
+                        _needsFullRedraw = true;
+                    } else if (_newChatModal) {
+                        if (ty >= 44 && ty <= 198 && tx >= 24 && tx <= 296) {
+                            int r = (ty - 44) / 22;
+                            if (r >= 0 && r < kQuickBotCount) {
+                                _newChatModal = false;
+                                selectChatPeer(kQuickBots[r]);
+                                _currentView = ActiveView::MESSAGING;
+                            } else if (r == kQuickBotCount) {
+                                _newChatModal = false;
+                                startEditingPeer();
+                            }
+                        } else {
+                            _newChatModal = false;
+                        }
+                        _needsFullRedraw = true;
+                    } else if (_currentView == ActiveView::MAIN_TRACKER && !_stationActionModal &&
+                               ty >= 24 && ty <= 45 && tx <= 220) {
+                        recordQsoStartTime();
+                    } else if (_currentView == ActiveView::MAIN_TRACKER && !_stationActionModal &&
+                               _state->sosActive && ty >= 45 && ty <= 65) {
+                        deactivateSosMode();
+                    } else if (_currentView == ActiveView::MAIN_TRACKER && !_stationActionModal &&
+                               _state->hasTarget && _state->operatingMode != OperatingMode::FIXED &&
+                               ty >= 97 && ty <= 111 && tx <= 198) {
+                        clearNavigationTarget();
+                        showToast("Target cancelado");
+                    } else if (_currentView == ActiveView::MAIN_TRACKER && !_stationActionModal &&
+                               _state->qsoActive &&
+                               ((_state->operatingMode == OperatingMode::FIXED && ty >= 45 && ty <= 64) ||
+                                (_state->operatingMode != OperatingMode::FIXED && ty >= 112 && ty <= 126 && tx <= 196))) {
+                        clearQsoStartTime();
+                    } else if (_stationActionModal && ty >= 74 && ty <= 164) {
+                        if (ty >= 112 && ty <= 152) {
+                            if (tx >= 16 && tx <= 108) executeStationModalAction(0);
+                            else if (tx >= 115 && tx <= 205) executeStationModalAction(1);
+                            else if (tx >= 212 && tx <= 304) executeStationModalAction(2);
+                        }
+                    } else if (ty > 205) {
+                        if (tx < 106) {
+                            if (_currentView == ActiveView::MAIN_TRACKER && !_stationActionModal) {
+                                cycleOperatingMode(1);
+                            } else if (_currentView == ActiveView::MENU_SCREEN) {
+                                sleepScreenNow();
+                            } else if (_currentView == ActiveView::STATION_LIST && !_stationActionModal) {
+                                _stationFilter = (StationFilter)(((int)_stationFilter + 1) % 6);
+                                _selectedStationIdx = 0;
+                            } else if (_currentView == ActiveView::CHAT_INBOX) {
+                                _newChatModal = true;
+                                _newChatBotIdx = 0;
+                            } else if (_currentView == ActiveView::MESSAGING) {
+                                if (_editingPeer) commitEditingPeer();
+                                else startEditingPeer();
+                            } else if (_currentView == ActiveView::TACTICAL_MAP) {
+                                if (_mapZoom > 10) _mapZoom--;
+                            } else if (_currentView == ActiveView::SETTINGS) {
+                                if (_editingSetting) _editingSetting = false;
+                                else cycleSettingValue(1);
+                            }
+                        } else if (tx < 213) {
+                            if (_currentView == ActiveView::MAIN_TRACKER && !_stationActionModal) {
+                                _selectedMapCallsign[0] = '\0';
+                                _currentView = ActiveView::TACTICAL_MAP;
+                            } else if (_currentView == ActiveView::MENU_SCREEN) {
+                                if (_config->isUnconfiguredCallsign(*_state)) {
+                                    showToast("Configura tu indicativo primero");
+                                } else if (_transport->sendPositionBeacon()) {
+                                    if (_audio) _audio->play(TonePattern::TX_CLICK);
+                                    showToast("Baliza TX enviada");
+                                } else {
+                                    showToast("Sin ubicacion valida");
+                                }
+                            } else if (_currentView == ActiveView::CHAT_INBOX) {
+                                char peer[12], prev[44];
+                                uint16_t unread = 0;
+                                if (_store->getConversationSummary(_inboxRow, peer, sizeof(peer), prev, sizeof(prev), unread)) {
+                                    uint16_t cleared = _store->deleteConversation(peer);
+                                    if (_state->unreadMessages >= cleared) _state->unreadMessages -= cleared;
+                                    else _state->unreadMessages = 0;
+                                    if (_inboxRow > 0) _inboxRow--;
+                                    showToast("Conversacion borrada");
+                                }
+                            } else if (_currentView == ActiveView::MESSAGING) {
+                                if (_editingPeer) commitEditingPeer();
+                                else sendCurrentMessage();
+                            } else if (_currentView == ActiveView::TACTICAL_MAP) {
+                                if (_mapZoom < 16) _mapZoom++;
+                            } else if (_currentView == ActiveView::SETTINGS && _editingSetting) {
+                                commitEditingSetting();
+                            }
+                        } else {
+                            if (_stationActionModal) {
+                                _stationActionModal = false;
+                            } else if (_wifiScanModal) {
+                                _wifiScanModal = false;
+                            } else if (_currentView == ActiveView::MAIN_TRACKER) {
+                                _currentView = ActiveView::MENU_SCREEN;
+                            } else if (_currentView == ActiveView::MESSAGING) {
+                                if (_editingPeer) _editingPeer = false;
+                                else openChatInbox();
+                            } else if (_currentView == ActiveView::CHAT_INBOX) {
+                                if (_editingPeer) _editingPeer = false;
+                                else _currentView = ActiveView::MENU_SCREEN;
+                            } else if (_currentView == ActiveView::SETTINGS) {
+                                if (_editingSetting) _editingSetting = false;
+                                else _currentView = ActiveView::MENU_SCREEN;
+                            } else {
+                                _currentView = ActiveView::MAIN_TRACKER;
+                            }
+                        }
+                        _needsFullRedraw = true;
+                    } else if (_currentView == ActiveView::MAIN_TRACKER && ty >= 128 && ty <= 203) {
+                        StationInfo sel{};
+                        if (_store->getStation(_homeRxIdx, sel)) {
+                            openStationModal(sel);
+                        }
+                    } else if (_currentView == ActiveView::MENU_SCREEN && ty >= 28 && ty <= 194) {
+                        int row = (ty - 28) / 33;
+                        if (row >= 0 && row < 5) {
+                            _menuRow = row;
+                            if (row == 0) { _currentView = ActiveView::STATION_LIST; _stationActionModal = false; }
+                            else if (row == 1) { openChatInbox(); }
+                            else if (row == 2) {
+                                if (_config->isUnconfiguredCallsign(*_state)) {
+                                    showToast("Configura tu indicativo primero");
+                                } else if (_transport->sendPositionBeacon()) {
+                                    if (_audio) _audio->play(TonePattern::TX_CLICK);
+                                    showToast("Baliza TX enviada");
+                                } else {
+                                    showToast("Sin ubicacion valida");
+                                }
+                            }
+                            else if (row == 3) { _currentView = ActiveView::SETTINGS; _settingsRow = 0; _editingSetting = false; }
+                            else if (row == 4) {
+                                if (_state->sosActive) deactivateSosMode();
+                                else { _sosConfirmModal = true; _sosConfirmOption = 0; }
+                            }
+                            _needsFullRedraw = true;
+                        }
+                    } else if (_currentView == ActiveView::STATION_LIST && ty >= 40 && ty <= 200) {
+                        int clickedRow = (ty - 40) / 32;
+                        int startIdx = max(0, _selectedStationIdx - 3);
+                        int targetIdx = startIdx + clickedRow;
+                        StationInfo st{};
+                        if (getFilteredStation(targetIdx, st)) {
+                            _selectedStationIdx = targetIdx;
+                            openStationModal(st);
+                        }
+                        _needsFullRedraw = true;
+                    } else if (_currentView == ActiveView::CHAT_INBOX && ty >= 44 && ty <= 200) {
+                        int clickedRow = (ty - 44) / 31;
+                        int startIdx = max(0, _inboxRow - 3);
+                        int targetIdx = startIdx + clickedRow;
+                        char peer[12], prev[44];
+                        uint16_t unread = 0;
+                        if (_store->getConversationSummary(targetIdx, peer, sizeof(peer), prev, sizeof(prev), unread)) {
+                            _inboxRow = targetIdx;
+                            selectChatPeer(peer);
+                            _currentView = ActiveView::MESSAGING;
+                        }
+                        _needsFullRedraw = true;
+                    } else if (_currentView == ActiveView::MESSAGING && ty >= 24 && ty <= 45) {
+                        if (_editingPeer) commitEditingPeer();
+                        else startEditingPeer();
+                        _needsFullRedraw = true;
+                    } else if (_currentView == ActiveView::TACTICAL_MAP && ty >= 24 && ty <= 203) {
+                        if (tx >= 4 && tx <= 138 && ty >= 26 && ty <= 46) {
+                            _state->mapLayer = (MapLayer)(((int)_state->mapLayer + 1) % 3);
+                            clearTileAndMissingCache();
+                            _config->save(*_state);
+                            showToast(_maps->getLayerName(_state->mapLayer));
+                            _needsFullRedraw = true;
+                        } else if (_state->hasTarget && tx >= 4 && tx <= 196 && ty >= 47 && ty <= 69) {
+                            clearNavigationTarget();
+                            showToast("Target cancelado");
+                            _needsFullRedraw = true;
+                        } else if (_selectedMapCallsign[0] != '\0' && ty >= 132 && ty <= 200) {
+                            if (tx >= 14 && tx <= 108 && ty >= 174) {
+                                selectChatPeer(_selectedMapCallsign);
+                                _selectedMapCallsign[0] = '\0';
+                                _currentView = ActiveView::MESSAGING;
+                            } else if (tx >= 114 && tx <= 208 && ty >= 174) {
+                                StationInfo st{};
+                                if (_store->findStation(_selectedMapCallsign, st)) {
+                                    setNavigationTarget(st);
+                                    showToast("Target fijado");
+                                }
+                                _selectedMapCallsign[0] = '\0';
+                            } else if (tx >= 214 && ty >= 174) {
+                                _selectedMapCallsign[0] = '\0';
+                            }
+                            _needsFullRedraw = true;
+                        } else {
+                            bool hit = false;
+                            for (uint8_t i = 0; i < _visiblePinCount; i++) {
+                                int dx = tx - _visiblePins[i].sx;
+                                int dy = ty - _visiblePins[i].sy;
+                                if ((dx * dx + dy * dy) <= (18 * 18)) {
+                                    strncpy(_selectedMapCallsign, _visiblePins[i].callsign, sizeof(_selectedMapCallsign) - 1);
+                                    hit = true;
+                                    break;
+                                }
+                            }
+                            if (!hit) _selectedMapCallsign[0] = '\0';
+                            _needsFullRedraw = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Wire.beginTransmission(TOUCH_I2C_ADDR);
+    Wire.write(0x81);
+    Wire.write(0x4E);
+    Wire.write(0x00);
+    Wire.endTransmission();
+}

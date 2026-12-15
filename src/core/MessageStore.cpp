@@ -1,0 +1,616 @@
+#include "MessageStore.h"
+#include <SD.h>
+#include <cmath>
+#include <cstring>
+#include <cctype>
+
+bool MessageStore::begin() {
+    _mutex = xSemaphoreCreateMutex();
+    _stations = (StationInfo*)ps_malloc(MAX_STATIONS * sizeof(StationInfo));
+    _messages = (AprsMessage*)ps_malloc(MAX_MESSAGES * sizeof(AprsMessage));
+    _msgUnread = (bool*)ps_malloc(MAX_MESSAGES * sizeof(bool));
+
+    if (!_stations) _stations = (StationInfo*)malloc(MAX_STATIONS * sizeof(StationInfo));
+    if (!_messages) _messages = (AprsMessage*)malloc(MAX_MESSAGES * sizeof(AprsMessage));
+    if (!_msgUnread) _msgUnread = (bool*)malloc(MAX_MESSAGES * sizeof(bool));
+
+    if (_stations) memset(_stations, 0, MAX_STATIONS * sizeof(StationInfo));
+    if (_messages) memset(_messages, 0, MAX_MESSAGES * sizeof(AprsMessage));
+    if (_msgUnread) memset(_msgUnread, 0, MAX_MESSAGES * sizeof(bool));
+
+    return (_mutex != nullptr && _stations != nullptr && _messages != nullptr);
+}
+
+void MessageStore::bindSd(SemaphoreHandle_t spiMutex, bool sdMounted) {
+    _spiMutex = spiMutex;
+    _sdMounted = sdMounted;
+    if (_sdMounted) {
+        loadHistoryFromSd();
+    }
+}
+
+void MessageStore::sanitizeField(const char* in, char* out, size_t len) {
+    size_t j = 0;
+    for (size_t i = 0; in[i] != '\0' && j + 1 < len; i++) {
+        char c = in[i];
+        if (c == '\t' || c == '\r' || c == '\n') c = ' ';
+        out[j++] = c;
+    }
+    out[j] = '\0';
+}
+
+void MessageStore::appendMessageToSd(const AprsMessage& msg) {
+    if (!_sdMounted || !_spiMutex) return;
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(150)) != pdTRUE) return;
+
+    if (!SD.exists("/msgs")) {
+        SD.mkdir("/msgs");
+    }
+
+    File f = SD.open("/msgs/history.tsv", FILE_APPEND);
+    if (f) {
+        char cleanPeer[12];
+        char cleanText[68];
+        sanitizeField(msg.peer, cleanPeer, sizeof(cleanPeer));
+        sanitizeField(msg.text, cleanText, sizeof(cleanText));
+        f.printf("%c\t%s\t%u\t%s\n",
+                 msg.outgoing ? 'O' : 'I',
+                 cleanPeer,
+                 (unsigned)msg.status,
+                 cleanText);
+        f.close();
+    }
+
+    xSemaphoreGive(_spiMutex);
+}
+
+void MessageStore::rewriteHistoryToSd() {
+    if (!_sdMounted || !_spiMutex || !_mutex) return;
+
+    AprsMessage* snapshot = (AprsMessage*)ps_malloc(MAX_MESSAGES * sizeof(AprsMessage));
+    if (!snapshot) snapshot = (AprsMessage*)malloc(MAX_MESSAGES * sizeof(AprsMessage));
+    if (!snapshot) return;
+
+    size_t count = 0;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+        count = _messageCount;
+        if (count > 0) {
+            memcpy(snapshot, _messages, count * sizeof(AprsMessage));
+        }
+        xSemaphoreGive(_mutex);
+    }
+
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(300)) == pdTRUE) {
+        if (!SD.exists("/msgs")) {
+            SD.mkdir("/msgs");
+        }
+        File f = SD.open("/msgs/history.tsv", FILE_WRITE);
+        if (f) {
+            for (size_t i = 0; i < count; i++) {
+                char cleanPeer[12];
+                char cleanText[68];
+                sanitizeField(snapshot[i].peer, cleanPeer, sizeof(cleanPeer));
+                sanitizeField(snapshot[i].text, cleanText, sizeof(cleanText));
+                f.printf("%c\t%s\t%u\t%s\n",
+                         snapshot[i].outgoing ? 'O' : 'I',
+                         cleanPeer,
+                         (unsigned)snapshot[i].status,
+                         cleanText);
+            }
+            f.close();
+        }
+        xSemaphoreGive(_spiMutex);
+    }
+
+    free(snapshot);
+}
+
+void MessageStore::loadHistoryFromSd() {
+    if (!_sdMounted || !_spiMutex || !_mutex) return;
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(300)) != pdTRUE) return;
+
+    if (!SD.exists("/msgs/history.tsv")) {
+        xSemaphoreGive(_spiMutex);
+        return;
+    }
+
+    File f = SD.open("/msgs/history.tsv", FILE_READ);
+    if (!f) {
+        xSemaphoreGive(_spiMutex);
+        return;
+    }
+
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+        _messageCount = 0;
+        while (f.available()) {
+            String line = f.readStringUntil('\n');
+            line.trim();
+            if (line.length() < 5) continue;
+
+            int t1 = line.indexOf('\t');
+            int t2 = (t1 > 0) ? line.indexOf('\t', t1 + 1) : -1;
+            int t3 = (t2 > 0) ? line.indexOf('\t', t2 + 1) : -1;
+            if (t1 <= 0 || t2 <= t1 || t3 <= t2) continue;
+
+            AprsMessage m{};
+            m.outgoing = (line.charAt(0) == 'O');
+            String p = line.substring(t1 + 1, t2);
+            strncpy(m.peer, p.c_str(), sizeof(m.peer) - 1);
+            m.status = (MsgStatus)line.substring(t2 + 1, t3).toInt();
+            if (m.outgoing && m.status == MsgStatus::PENDING) {
+                m.status = MsgStatus::ACKED;
+            }
+            String txt = line.substring(t3 + 1);
+            strncpy(m.text, txt.c_str(), sizeof(m.text) - 1);
+
+            if (_messageCount >= MAX_MESSAGES) {
+                memmove(_messages, _messages + 1, (MAX_MESSAGES - 1) * sizeof(AprsMessage));
+                memmove(_msgUnread, _msgUnread + 1, (MAX_MESSAGES - 1) * sizeof(bool));
+                _messageCount = MAX_MESSAGES - 1;
+            }
+            _messages[_messageCount] = m;
+            _msgUnread[_messageCount] = false;
+            _messageCount++;
+        }
+        xSemaphoreGive(_mutex);
+    }
+
+    f.close();
+    xSemaphoreGive(_spiMutex);
+}
+
+void MessageStore::upsertStation(const StationInfo& st) {
+    if (!_mutex || !_stations) return;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
+
+    int foundIdx = -1;
+    for (size_t i = 0; i < _stationCount; i++) {
+        if (strcasecmp(_stations[i].callsign, st.callsign) == 0) {
+            foundIdx = (int)i;
+            break;
+        }
+    }
+
+    if (foundIdx >= 0) {
+        bool hadMsg = _stations[foundIdx].canMessage;
+        _stations[foundIdx] = st;
+        if (hadMsg) _stations[foundIdx].canMessage = true;
+    } else {
+        if (_stationCount < MAX_STATIONS) {
+            _stations[_stationCount++] = st;
+        } else {
+            size_t oldestIdx = 0;
+            for (size_t i = 1; i < MAX_STATIONS; i++) {
+                if (_stations[i].lastSeenMs < _stations[oldestIdx].lastSeenMs) {
+                    oldestIdx = i;
+                }
+            }
+            _stations[oldestIdx] = st;
+        }
+    }
+
+    for (size_t i = 1; i < _stationCount; i++) {
+        StationInfo key = _stations[i];
+        float keyDist = (key.distanceKm >= 0.0f) ? key.distanceKm : 999999.0f;
+        int j = (int)i - 1;
+        while (j >= 0) {
+            float curDist = (_stations[j].distanceKm >= 0.0f) ? _stations[j].distanceKm : 999999.0f;
+            if (curDist <= keyDist) break;
+            _stations[j + 1] = _stations[j];
+            j--;
+        }
+        _stations[j + 1] = key;
+    }
+
+    xSemaphoreGive(_mutex);
+}
+
+void MessageStore::refreshDistances(double myLat, double myLon) {
+    if (!_mutex || !_stations) return;
+    if (fabs(myLat) < 0.001 && fabs(myLon) < 0.001) return;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(30)) != pdTRUE) return;
+
+    for (size_t i = 0; i < _stationCount; i++) {
+        double dLat = radians(_stations[i].lat - myLat);
+        double dLon = radians(_stations[i].lon - myLon);
+        double a = sin(dLat / 2) * sin(dLat / 2) +
+                   cos(radians(myLat)) * cos(radians(_stations[i].lat)) * sin(dLon / 2) * sin(dLon / 2);
+        _stations[i].distanceKm = (float)(6371.0 * 2.0 * atan2(sqrt(a), sqrt(1.0 - a)));
+
+        double y = sin(dLon) * cos(radians(_stations[i].lat));
+        double x = cos(radians(myLat)) * sin(radians(_stations[i].lat)) -
+                   sin(radians(myLat)) * cos(radians(_stations[i].lat)) * cos(dLon);
+        _stations[i].bearingDeg = fmod((degrees(atan2(y, x)) + 360.0), 360.0);
+    }
+
+    xSemaphoreGive(_mutex);
+}
+
+size_t MessageStore::getStationCount() {
+    if (!_mutex) return 0;
+    size_t c = 0;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        c = _stationCount;
+        xSemaphoreGive(_mutex);
+    }
+    return c;
+}
+
+bool MessageStore::getStation(size_t idx, StationInfo& out) {
+    if (!_mutex || !_stations) return false;
+    bool ok = false;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        if (idx < _stationCount) {
+            out = _stations[idx];
+            ok = true;
+        }
+        xSemaphoreGive(_mutex);
+    }
+    return ok;
+}
+
+bool MessageStore::findStation(const char* callsign, StationInfo& out) {
+    if (!_mutex || !_stations) return false;
+    bool ok = false;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        for (size_t i = 0; i < _stationCount; i++) {
+            if (strcasecmp(_stations[i].callsign, callsign) == 0) {
+                out = _stations[i];
+                ok = true;
+                break;
+            }
+        }
+        xSemaphoreGive(_mutex);
+    }
+    return ok;
+}
+
+bool MessageStore::getLatestStationBySource(bool viaInternet, StationInfo& out) {
+    if (!_mutex || !_stations) return false;
+    bool ok = false;
+    uint32_t newest = 0;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        for (size_t i = 0; i < _stationCount; i++) {
+            if (_stations[i].viaInternet == viaInternet && _stations[i].lastSeenMs >= newest) {
+                newest = _stations[i].lastSeenMs;
+                out = _stations[i];
+                ok = true;
+            }
+        }
+        xSemaphoreGive(_mutex);
+    }
+    return ok;
+}
+
+uint8_t MessageStore::enqueueOutgoing(const char* peer, const char* text) {
+    if (!_mutex || !_messages) return 0;
+    uint8_t seq = 0;
+    AprsMessage msgCopy{};
+
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        seq = _nextSeq++;
+        if (_nextSeq > 99) _nextSeq = 1;
+
+        AprsMessage m{};
+        strncpy(m.peer, peer, sizeof(m.peer) - 1);
+        for (size_t i = 0; m.peer[i]; i++) m.peer[i] = (char)toupper(m.peer[i]);
+        strncpy(m.text, text, sizeof(m.text) - 1);
+        m.seqNum = seq;
+        m.outgoing = true;
+        m.status = MsgStatus::PENDING;
+        m.retries = 0;
+        m.timestampMs = millis();
+        m.nextRetryMs = m.timestampMs + 15000UL;
+
+        if (_messageCount >= MAX_MESSAGES) {
+            memmove(_messages, _messages + 1, (MAX_MESSAGES - 1) * sizeof(AprsMessage));
+            memmove(_msgUnread, _msgUnread + 1, (MAX_MESSAGES - 1) * sizeof(bool));
+            _messageCount = MAX_MESSAGES - 1;
+        }
+        _messages[_messageCount] = m;
+        _msgUnread[_messageCount] = false;
+        _messageCount++;
+        msgCopy = m;
+
+        xSemaphoreGive(_mutex);
+        appendMessageToSd(msgCopy);
+    }
+    return seq;
+}
+
+void MessageStore::recordIncoming(const char* peer, const char* text, uint8_t seqNum) {
+    if (!_mutex || !_messages) return;
+    AprsMessage msgCopy{};
+    bool inserted = false;
+
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        uint32_t now = millis();
+
+        bool isExactDuplicate = false;
+        for (int i = (int)_messageCount - 1; i >= 0 && i >= (int)_messageCount - 8; i--) {
+            if (!_messages[i].outgoing &&
+                strcasecmp(_messages[i].peer, peer) == 0 &&
+                strcmp(_messages[i].text, text) == 0 &&
+                (now - _messages[i].timestampMs) < 12000UL) {
+                isExactDuplicate = true;
+                break;
+            }
+        }
+
+        if (!isExactDuplicate) {
+            AprsMessage m{};
+            strncpy(m.peer, peer, sizeof(m.peer) - 1);
+            for (size_t i = 0; m.peer[i]; i++) m.peer[i] = (char)toupper(m.peer[i]);
+            strncpy(m.text, text, sizeof(m.text) - 1);
+            m.seqNum = seqNum;
+            m.outgoing = false;
+            m.status = MsgStatus::RECEIVED;
+            m.timestampMs = now;
+
+            if (_messageCount >= MAX_MESSAGES) {
+                memmove(_messages, _messages + 1, (MAX_MESSAGES - 1) * sizeof(AprsMessage));
+                memmove(_msgUnread, _msgUnread + 1, (MAX_MESSAGES - 1) * sizeof(bool));
+                _messageCount = MAX_MESSAGES - 1;
+            }
+            _messages[_messageCount] = m;
+            _msgUnread[_messageCount] = true;
+            _messageCount++;
+            msgCopy = m;
+            inserted = true;
+        }
+
+        xSemaphoreGive(_mutex);
+    }
+
+    if (inserted) {
+        appendMessageToSd(msgCopy);
+    }
+}
+
+void MessageStore::markAcked(const char* peer, uint8_t seqNum) {
+    if (!_mutex || !_messages) return;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+        for (int i = (int)_messageCount - 1; i >= 0; i--) {
+            if (_messages[i].outgoing && _messages[i].seqNum == seqNum) {
+                _messages[i].status = MsgStatus::ACKED;
+                break;
+            }
+        }
+        xSemaphoreGive(_mutex);
+    }
+}
+
+void MessageStore::markRejected(const char* peer, uint8_t seqNum) {
+    if (!_mutex || !_messages) return;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+        for (int i = (int)_messageCount - 1; i >= 0; i--) {
+            if (_messages[i].outgoing && _messages[i].seqNum == seqNum) {
+                _messages[i].status = MsgStatus::FAILED;
+                break;
+            }
+        }
+        xSemaphoreGive(_mutex);
+    }
+}
+
+bool MessageStore::getNextDueRetry(AprsMessage& out) {
+    if (!_mutex || !_messages) return false;
+    bool found = false;
+    uint32_t now = millis();
+
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+        for (size_t i = 0; i < _messageCount; i++) {
+            if (_messages[i].outgoing &&
+                _messages[i].status == MsgStatus::PENDING &&
+                now >= _messages[i].nextRetryMs) {
+                if (_messages[i].retries >= 3) {
+                    _messages[i].status = MsgStatus::FAILED;
+                } else {
+                    _messages[i].retries++;
+                    _messages[i].nextRetryMs = now + (15000UL * _messages[i].retries);
+                    out = _messages[i];
+                    found = true;
+                    break;
+                }
+            }
+        }
+        xSemaphoreGive(_mutex);
+    }
+    return found;
+}
+
+size_t MessageStore::getMessageCount() {
+    if (!_mutex) return 0;
+    size_t c = 0;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        c = _messageCount;
+        xSemaphoreGive(_mutex);
+    }
+    return c;
+}
+
+bool MessageStore::getMessage(size_t idx, AprsMessage& out) {
+    if (!_mutex || !_messages) return false;
+    bool ok = false;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        if (idx < _messageCount) {
+            out = _messages[idx];
+            ok = true;
+        }
+        xSemaphoreGive(_mutex);
+    }
+    return ok;
+}
+
+bool MessageStore::peerMatches(const char* msgPeer, const char* filterPeer) {
+    if (strcasecmp(msgPeer, filterPeer) == 0) return true;
+
+    if (strchr(filterPeer, '-') == nullptr) {
+        char root[12];
+        strncpy(root, msgPeer, sizeof(root) - 1);
+        root[sizeof(root) - 1] = '\0';
+        char* dash = strchr(root, '-');
+        if (dash) *dash = '\0';
+        if (strcasecmp(root, filterPeer) == 0) return true;
+    }
+    return false;
+}
+
+void MessageStore::normalizeConversationPeer(const char* rawPeer, char* outPeer, size_t len) {
+    strncpy(outPeer, rawPeer, len - 1);
+    outPeer[len - 1] = '\0';
+
+    if (strncasecmp(outPeer, "WXBOT-", 6) == 0) strcpy(outPeer, "WXBOT");
+    else if (strncasecmp(outPeer, "SMSGTE-", 7) == 0) strcpy(outPeer, "SMSGTE");
+    else if (strncasecmp(outPeer, "ANSRVR-", 7) == 0) strcpy(outPeer, "ANSRVR");
+    else if (strncasecmp(outPeer, "WHO-IS-", 7) == 0) strcpy(outPeer, "WHO-IS");
+}
+
+size_t MessageStore::getConversationCount() {
+    if (!_mutex || !_messages) return 0;
+    char peers[32][12];
+    size_t count = 0;
+
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+        for (int i = (int)_messageCount - 1; i >= 0; i--) {
+            char norm[12];
+            normalizeConversationPeer(_messages[i].peer, norm, sizeof(norm));
+            bool exists = false;
+            for (size_t p = 0; p < count; p++) {
+                if (strcasecmp(peers[p], norm) == 0) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists && count < 32) {
+                strcpy(peers[count++], norm);
+            }
+        }
+        xSemaphoreGive(_mutex);
+    }
+    return count;
+}
+
+bool MessageStore::getConversationSummary(size_t convIdx, char* outPeer, size_t peerLen,
+                                          char* outPreview, size_t prevLen, uint16_t& outUnread) {
+    if (!_mutex || !_messages) return false;
+    char peers[32][12];
+    char previews[32][44];
+    uint16_t unread[32] = {0};
+    size_t count = 0;
+    bool ok = false;
+
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+        // Iterar desde el más reciente hacia atrás para ordenar la bandeja por actividad reciente
+        for (int i = (int)_messageCount - 1; i >= 0; i--) {
+            char norm[12];
+            normalizeConversationPeer(_messages[i].peer, norm, sizeof(norm));
+            int found = -1;
+            for (size_t p = 0; p < count; p++) {
+                if (strcasecmp(peers[p], norm) == 0) {
+                    found = (int)p;
+                    break;
+                }
+            }
+            if (found < 0 && count < 32) {
+                found = (int)count;
+                strcpy(peers[count], norm);
+                snprintf(previews[count], sizeof(previews[0]), "%s%s",
+                         _messages[i].outgoing ? "Yo: " : "",
+                         _messages[i].text);
+                count++;
+            }
+            if (found >= 0 && _msgUnread[i]) {
+                unread[found]++;
+            }
+        }
+        if (convIdx < count) {
+            strncpy(outPeer, peers[convIdx], peerLen - 1);
+            outPeer[peerLen - 1] = '\0';
+            strncpy(outPreview, previews[convIdx], prevLen - 1);
+            outPreview[prevLen - 1] = '\0';
+            outUnread = unread[convIdx];
+            ok = true;
+        }
+        xSemaphoreGive(_mutex);
+    }
+    return ok;
+}
+
+size_t MessageStore::getPeerMessageCount(const char* peer) {
+    if (!_mutex || !_messages) return 0;
+    size_t count = 0;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(25)) == pdTRUE) {
+        for (size_t i = 0; i < _messageCount; i++) {
+            if (peerMatches(_messages[i].peer, peer)) {
+                count++;
+            }
+        }
+        xSemaphoreGive(_mutex);
+    }
+    return count;
+}
+
+bool MessageStore::getPeerMessage(const char* peer, size_t idx, AprsMessage& out) {
+    if (!_mutex || !_messages) return false;
+    bool ok = false;
+    size_t seen = 0;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(25)) == pdTRUE) {
+        for (size_t i = 0; i < _messageCount; i++) {
+            if (peerMatches(_messages[i].peer, peer)) {
+                if (seen == idx) {
+                    out = _messages[i];
+                    ok = true;
+                    break;
+                }
+                seen++;
+            }
+        }
+        xSemaphoreGive(_mutex);
+    }
+    return ok;
+}
+
+uint16_t MessageStore::markPeerRead(const char* peer) {
+    if (!_mutex || !_messages) return 0;
+    uint16_t cleared = 0;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(25)) == pdTRUE) {
+        for (size_t i = 0; i < _messageCount; i++) {
+            if (peerMatches(_messages[i].peer, peer) && _msgUnread[i]) {
+                _msgUnread[i] = false;
+                cleared++;
+            }
+        }
+        xSemaphoreGive(_mutex);
+    }
+    return cleared;
+}
+
+uint16_t MessageStore::deleteConversation(const char* peer) {
+    if (!_mutex || !_messages) return 0;
+    uint16_t clearedUnread = 0;
+    bool changed = false;
+
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(80)) == pdTRUE) {
+        size_t writeIdx = 0;
+        for (size_t readIdx = 0; readIdx < _messageCount; readIdx++) {
+            if (peerMatches(_messages[readIdx].peer, peer)) {
+                if (_msgUnread[readIdx]) clearedUnread++;
+                changed = true;
+            } else {
+                if (writeIdx != readIdx) {
+                    _messages[writeIdx] = _messages[readIdx];
+                    _msgUnread[writeIdx] = _msgUnread[readIdx];
+                }
+                writeIdx++;
+            }
+        }
+        _messageCount = writeIdx;
+        xSemaphoreGive(_mutex);
+    }
+
+    if (changed) {
+        rewriteHistoryToSd();
+    }
+    return clearedUnread;
+}
