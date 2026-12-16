@@ -359,7 +359,7 @@
   <header>
     <div>
       <h1>CA3EAP T-Deck Studio</h1>
-      <span>Config &bull; Mapas SD &bull; Flasheo USB-C</span>
+      <span>Config &bull; Mapas SD &bull; Flasheo USB-C &bull; v0.1.0-beta.2</span>
     </div>
     <span id="sdStatusBadge" style="color: var(--yellow);">SD no vinculada</span>
   </header>
@@ -437,18 +437,16 @@
         <div>
           <label>Modo Transporte</label>
           <select id="cfgTransport">
-            <option value="2">Hibrido (LoRa + APRS-IS)</option>
-            <option value="0">Solo RF (LoRa UHF)</option>
+            <option value="2">Hibrido (IS + respaldo RF)</option>
+            <option value="0">Solo RF (LoRa UHF, WiFi OFF)</option>
             <option value="1">Solo Internet (APRS-IS)</option>
           </select>
         </div>
         <div>
-          <label>Path APRS</label>
+          <label>Path APRS (Solo RF)</label>
           <select id="cfgAprsPath">
-            <option value="0">WIDE1-1,WIDE2-1</option>
-            <option value="1">WIDE1-1</option>
-            <option value="2">WIDE2-1</option>
-            <option value="3">DIRECTO (Sin digi)</option>
+            <option value="0" selected>WIDE1-1 (Estandar)</option>
+            <option value="1">WIDE1-1,WIDE2-1 (Rural / Montana)</option>
           </select>
         </div>
       </div>
@@ -519,6 +517,15 @@
             <option value="2">Silencio</option>
           </select>
         </div>
+      </div>
+
+      <div>
+        <label>Baudrate GPS (T-Deck Plus)</label>
+        <select id="cfgGpsBaud">
+          <option value="0" selected>Auto (9600 / 38400, 6s por vel.)</option>
+          <option value="1">9600 bps fijo (Lotes anteriores)</option>
+          <option value="2">38400 bps fijo (Revisiones recientes)</option>
+        </select>
       </div>
     </div>
 
@@ -708,6 +715,9 @@
       <div id="ghSourceWrap">
         <label>Repositorio GitHub (usuario/repositorio)</label>
         <input type="text" id="txtGhRepo" value="aguayoki/TDeck-APRS" />
+        <div style="margin-top:4px; font-size:10px; color:var(--muted);">
+          Releases manuales: <a id="lnkGhReleases" href="https://github.com/aguayoki/TDeck-APRS/releases" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);">github.com/aguayoki/TDeck-APRS/releases</a>
+        </div>
       </div>
 
       <div id="localBinWrap" style="display:none;">
@@ -726,9 +736,9 @@
         <div>
           <label>Velocidad Serial</label>
           <select id="selFlashBaud">
-            <option value="921600" selected>921600 bps (Rapido)</option>
-            <option value="460800">460800 bps</option>
+            <option value="460800" selected>460800 bps (Recomendado)</option>
             <option value="115200">115200 bps (Seguro)</option>
+            <option value="921600">921600 bps (Rapido)</option>
           </select>
         </div>
       </div>
@@ -740,6 +750,10 @@
       </div>
       <div style="font-size:11px; color:var(--cyan); text-align:center;" id="flashProgText">
         Esperando conexion USB Serial...
+      </div>
+
+      <div class="help-tip">
+        Si al terminar la pantalla sigue apagada, apaga y vuelve a encender el interruptor fisico del T-Deck (algunas revisiones quedan retenidas en modo bootloader tras el reinicio).
       </div>
     </div>
   </div>
@@ -787,12 +801,22 @@
   let abortDownload = false;
   let isDownloading = false;
 
+  // Conserva ajustes avanzados modificados en el T-Deck al guardar desde la web
+  let preservedCfg = {
+    smartBeaconing: true,
+    screenTimeoutSec: 60,
+    screenBrightness: 80
+  };
+
   const logBox = document.getElementById('logBox');
   function log(msg, color = '#8b9bb0') {
     const line = document.createElement('div');
     line.style.color = color;
     line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
     logBox.appendChild(line);
+    while (logBox.childNodes.length > 250) {
+      logBox.removeChild(logBox.firstChild);
+    }
     logBox.scrollTop = logBox.scrollHeight;
   }
 
@@ -931,6 +955,9 @@
     const grid = latLonToMaidenhead(lat, lon);
     document.getElementById('cfgPasscodeBadge').textContent = `Pass: ${computeAprsPasscode(call)}`;
 
+    const pathVal = parseInt(document.getElementById('cfgAprsPath').value, 10);
+    const gpsModeVal = parseInt(document.getElementById('cfgGpsBaud').value, 10);
+
     return {
       importFromWeb: true,
       callsign: call,
@@ -944,13 +971,13 @@
       transportMode: parseInt(document.getElementById('cfgTransport').value, 10),
       loraFreqIdx: parseInt(document.getElementById('cfgLoraFreq').value, 10),
       loraPowerIdx: parseInt(document.getElementById('cfgLoraPower').value, 10),
-      aprsPathIdx: parseInt(document.getElementById('cfgAprsPath').value, 10),
+      aprsPathIdx: (pathVal === 1) ? 1 : 0,
       aprsIsServerIdx: parseInt(document.getElementById('cfgAprsServer').value, 10),
-      smartBeaconing: true,
+      smartBeaconing: preservedCfg.smartBeaconing,
       soundAlertMode: parseInt(document.getElementById('cfgSound').value, 10),
-      screenTimeoutSec: 60,
-      screenBrightness: 80,
-      gpsBaudMode: 0,
+      screenTimeoutSec: preservedCfg.screenTimeoutSec,
+      screenBrightness: preservedCfg.screenBrightness,
+      gpsBaudMode: (gpsModeVal >= 0 && gpsModeVal <= 2) ? gpsModeVal : 0,
       utcOffsetHours: parseInt(document.getElementById('cfgUtcOffset').value, 10),
       mapLayer: document.getElementById('selLayer').value === 'topo' ? 1 : (document.getElementById('selLayer').value === 'custom' ? 2 : 0),
       mapApiKey: document.getElementById('cfgApiKey').value.trim(),
@@ -977,10 +1004,19 @@
     if (typeof cfg.transportMode === 'number') document.getElementById('cfgTransport').value = String(cfg.transportMode);
     if (typeof cfg.loraFreqIdx === 'number') document.getElementById('cfgLoraFreq').value = String(cfg.loraFreqIdx);
     if (typeof cfg.loraPowerIdx === 'number') document.getElementById('cfgLoraPower').value = String(cfg.loraPowerIdx);
-    if (typeof cfg.aprsPathIdx === 'number') document.getElementById('cfgAprsPath').value = String(cfg.aprsPathIdx);
+    if (typeof cfg.aprsPathIdx === 'number') {
+      document.getElementById('cfgAprsPath').value = (cfg.aprsPathIdx === 1) ? '1' : '0';
+    }
     if (typeof cfg.aprsIsServerIdx === 'number') document.getElementById('cfgAprsServer').value = String(cfg.aprsIsServerIdx);
     if (typeof cfg.utcOffsetHours === 'number') document.getElementById('cfgUtcOffset').value = String(cfg.utcOffsetHours);
     if (typeof cfg.soundAlertMode === 'number') document.getElementById('cfgSound').value = String(cfg.soundAlertMode);
+    if (typeof cfg.gpsBaudMode === 'number') {
+      document.getElementById('cfgGpsBaud').value =
+        (cfg.gpsBaudMode >= 0 && cfg.gpsBaudMode <= 2) ? String(cfg.gpsBaudMode) : '0';
+    }
+    if (typeof cfg.smartBeaconing === 'boolean') preservedCfg.smartBeaconing = cfg.smartBeaconing;
+    if (typeof cfg.screenTimeoutSec === 'number') preservedCfg.screenTimeoutSec = cfg.screenTimeoutSec;
+    if (typeof cfg.screenBrightness === 'number') preservedCfg.screenBrightness = cfg.screenBrightness;
     if (typeof cfg.mapApiKey === 'string') document.getElementById('cfgApiKey').value = cfg.mapApiKey;
     if (typeof cfg.customStyle === 'string') document.getElementById('selCustomStyle').value = cfg.customStyle;
     if (typeof cfg.customUrl === 'string') document.getElementById('txtCustomUrl').value = cfg.customUrl;
@@ -1153,7 +1189,6 @@
       return `https://${sub}.tile.thunderforest.com/${style}/${z}/${x}/${y}.png?apikey=${encodeURIComponent(key)}`;
     }
 
-    // OSM (/maps/osm): si hay API Key de Thunderforest, usa Atlas (sin bloqueos de navegador); si no, CartoDB Voyager
     if (key.length > 0) {
       return `https://${sub}.tile.thunderforest.com/atlas/${z}/${x}/${y}.png?apikey=${encodeURIComponent(key)}`;
     }
@@ -1646,7 +1681,16 @@
     document.getElementById('ghSourceWrap').style.display = isGh ? 'block' : 'none';
     document.getElementById('localBinWrap').style.display = isGh ? 'none' : 'block';
   });
-  
+
+  document.getElementById('txtGhRepo').addEventListener('input', (e) => {
+    const repo = e.target.value.trim();
+    const link = document.getElementById('lnkGhReleases');
+    if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
+      link.href = `https://github.com/${repo}/releases`;
+      link.textContent = `github.com/${repo}/releases`;
+    }
+  });
+
   document.getElementById('fileLocalBin').addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
@@ -1664,6 +1708,67 @@
     return bin;
   }
 
+  async function fetchGithubReleaseBinary(repo, statusEl) {
+    if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
+      throw new Error('Repositorio invalido. Usa formato usuario/repositorio.');
+    }
+
+    statusEl.textContent = `Consultando ultimo release de ${repo}...`;
+    let relJson = null;
+    const relResp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`);
+    if (relResp.ok) {
+      relJson = await relResp.json();
+    } else if (relResp.status === 404) {
+      const listResp = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=1`);
+      if (!listResp.ok) throw new Error(`No se encontraron releases en GitHub (HTTP ${listResp.status}).`);
+      const list = await listResp.json();
+      if (!Array.isArray(list) || list.length === 0) {
+        throw new Error('El repositorio aun no tiene releases publicados.');
+      }
+      relJson = list[0];
+    } else {
+      throw new Error(`Error consultando GitHub Releases (HTTP ${relResp.status}).`);
+    }
+
+    const assets = relJson.assets || [];
+    const binAsset = assets.find((a) => a.name.toLowerCase().includes('merged') && a.name.endsWith('.bin'))
+                  || assets.find((a) => a.name.endsWith('.bin'));
+    if (!binAsset) throw new Error('El release no contiene archivos .bin adjuntos.');
+
+    if (binAsset.name.toLowerCase().includes('merged')) {
+      document.getElementById('selFlashOffset').value = '0x0';
+    }
+
+    statusEl.textContent = `Descargando ${binAsset.name}...`;
+    log(`Descargando ${binAsset.name} (${relJson.tag_name})...`, '#00d8ff');
+
+    let dlResp = null;
+    try {
+      dlResp = await fetch(binAsset.browser_download_url);
+      if (!dlResp.ok) throw new Error(`HTTP ${dlResp.status}`);
+    } catch (_) {
+      if (binAsset.url) {
+        try {
+          dlResp = await fetch(binAsset.url, {
+            headers: { Accept: 'application/octet-stream' }
+          });
+          if (!dlResp.ok) throw new Error(`HTTP ${dlResp.status}`);
+        } catch (err2) {
+          throw new Error(`El navegador bloqueo la descarga automatica (${err2.message}). Descarga ${binAsset.name} desde Releases y usa la opcion de archivo local.`);
+        }
+      } else {
+        throw new Error(`No se pudo descargar ${binAsset.name}. Descargalo desde Releases y usa la opcion de archivo local.`);
+      }
+    }
+
+    const buf = await dlResp.arrayBuffer();
+    if (!buf || buf.byteLength === 0) {
+      throw new Error('El binario descargado esta vacio.');
+    }
+    log(`Binario listo: ${binAsset.name} (${(buf.byteLength / 1024).toFixed(0)} KB)`, '#10b981');
+    return buf;
+  }
+
   document.getElementById('btnFlashUsb').addEventListener('click', async () => {
     if (!('serial' in navigator)) {
       alert('Tu navegador no soporta Web Serial API. Usa Google Chrome, Brave o Edge.');
@@ -1673,49 +1778,52 @@
     const btn = document.getElementById('btnFlashUsb');
     const statusEl = document.getElementById('flashProgText');
     const barEl = document.getElementById('flashProgBar');
+    const srcMode = document.getElementById('selBinSource').value;
+    const fInput = document.getElementById('fileLocalBin');
+
+    if (srcMode === 'local' && (!fInput.files || fInput.files.length === 0)) {
+      statusEl.textContent = 'Error: Selecciona primero un archivo .bin local.';
+      log('Error flasheo USB: Selecciona primero un archivo .bin local.', '#ef4444');
+      return;
+    }
+
     btn.disabled = true;
+    barEl.style.width = '0%';
+
+    let port = null;
+    let transport = null;
 
     try {
-      let binBuffer = null;
-      const srcMode = document.getElementById('selBinSource').value;
+      // Solicitar el puerto PRIMERO para no perder el gesto de usuario durante descargas/imports
+      statusEl.textContent = 'Selecciona el puerto USB del T-Deck...';
+      port = await navigator.serial.requestPort();
 
+      let binBuffer = null;
       if (srcMode === 'local') {
-        const fInput = document.getElementById('fileLocalBin');
-        if (!fInput.files || fInput.files.length === 0) {
-          throw new Error('Selecciona primero un archivo .bin local.');
-        }
         binBuffer = await fInput.files[0].arrayBuffer();
+        if (!binBuffer || binBuffer.byteLength === 0) {
+          throw new Error('El archivo .bin seleccionado esta vacio.');
+        }
         log(`Binario local cargado: ${fInput.files[0].name} (${(binBuffer.byteLength / 1024).toFixed(0)} KB)`, '#00d8ff');
       } else {
         const repo = document.getElementById('txtGhRepo').value.trim();
-        statusEl.textContent = `Consultando ultimo release de ${repo}...`;
-        const relResp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`);
-        if (!relResp.ok) throw new Error(`No se encontro release en GitHub (HTTP ${relResp.status}).`);
-        const relJson = await relResp.json();
-        const binAsset = (relJson.assets || []).find((a) => a.name.endsWith('.bin'));
-        if (!binAsset) throw new Error('El release no contiene archivos .bin adjuntos.');
-
-        statusEl.textContent = `Descargando ${binAsset.name}...`;
-        log(`Descargando ${binAsset.name} (${relJson.tag_name})...`, '#00d8ff');
-        const dlResp = await fetch(binAsset.browser_download_url);
-        if (!dlResp.ok) throw new Error(`Error descargando binario (HTTP ${dlResp.status}).`);
-        binBuffer = await dlResp.arrayBuffer();
+        binBuffer = await fetchGithubReleaseBinary(repo, statusEl);
       }
 
       statusEl.textContent = 'Cargando motor esptool-js...';
       const { ESPLoader, Transport } = await import('https://esm.sh/esptool-js@0.4.5');
 
-      const port = await navigator.serial.requestPort();
-      const transport = new Transport(port, true);
-      const baud = parseInt(document.getElementById('selFlashBaud').value, 10);
+      const baud = parseInt(document.getElementById('selFlashBaud').value, 10) || 460800;
       const offset = parseInt(document.getElementById('selFlashOffset').value, 16);
 
+      transport = new Transport(port, false);
       const loader = new ESPLoader({
         transport,
         baudrate: baud,
+        romBaudrate: 115200,
         terminal: {
           clean() {},
-          writeLine(data) { log(data); },
+          writeLine(data) { if (data) log(String(data)); },
           write() {}
         }
       });
@@ -1732,22 +1840,33 @@
         eraseAll: false,
         compress: true,
         reportProgress: (_idx, written, total) => {
-          const pct = Math.round((written / total) * 100);
-          barEl.style.width = `${pct}%`;
-          statusEl.textContent = `Flasheando: ${pct}% (${Math.round(written / 1024)} / ${Math.round(total / 1024)} KB)`;
+          if (total > 0) {
+            const pct = Math.round((written / total) * 100);
+            barEl.style.width = `${pct}%`;
+            statusEl.textContent = `Flasheando: ${pct}% (${Math.round(written / 1024)} / ${Math.round(total / 1024)} KB)`;
+          }
         }
       });
 
-      await loader.hardReset();
-      await transport.disconnect();
+      try {
+        await loader.hardReset();
+      } catch (_) {
+        log('Reset automatico interrumpido (normal si el USB se reinicio).', '#f59e0b');
+      }
 
       barEl.style.width = '100%';
-      statusEl.textContent = 'Firmware actualizado y T-Deck reiniciado.';
+      statusEl.textContent = 'Firmware actualizado. Si la pantalla no enciende, apaga y enciende el T-Deck.';
       log('Flasheo completado con exito.', '#10b981');
     } catch (err) {
-      statusEl.textContent = `Error: ${err.message}`;
-      log(`Error flasheo USB: ${err.message}`, '#ef4444');
+      if (err && err.name === 'AbortError') {
+        statusEl.textContent = 'Seleccion de puerto cancelada.';
+      } else {
+        statusEl.textContent = `Error: ${err.message}`;
+        log(`Error flasheo USB: ${err.message}`, '#ef4444');
+      }
     } finally {
+      try { if (transport) await transport.disconnect(); } catch (_) {}
+      try { if (port && (port.readable || port.writable)) await port.close(); } catch (_) {}
       btn.disabled = false;
     }
   });

@@ -77,15 +77,16 @@ bool UIManager::getFilteredStation(size_t filteredIdx, StationInfo& out) {
 }
 
 void UIManager::drawMenuView(TFT_eSprite& gfx) {
-    const char* items[5] = {
+    const char* items[6] = {
         "1. Estaciones",
         "2. Mensajeria",
         "3. Transmitir Baliza",
         "4. Configuracion",
-        _state->sosActive ? "5. CANCELAR SOS" : "5. EMERGENCIA SOS"
+        _state->sosActive ? "5. CANCELAR SOS" : "5. EMERGENCIA SOS",
+        "6. Monitor RF"
     };
 
-    char badges[5][14];
+    char badges[6][14];
     snprintf(badges[0], sizeof(badges[0]), "%d RX", (int)_store->getStationCount());
     if (_state->unreadMessages > 0) {
         snprintf(badges[1], sizeof(badges[1]), "%u NUEVO", _state->unreadMessages);
@@ -93,29 +94,38 @@ void UIManager::drawMenuView(TFT_eSprite& gfx) {
         snprintf(badges[1], sizeof(badges[1]), "%u CHATS", (unsigned)_store->getConversationCount());
     }
     snprintf(badges[2], sizeof(badges[2]), "TX AHORA");
-    snprintf(badges[3], sizeof(badges[3]), "%s",
-             _state->transportMode == TransportMode::LORA_ONLY ? "RF" :
-             _state->transportMode == TransportMode::WIFI_IS ? "IS" : "HYB");
+    bool loraAsleepNotice = (!_state->loraEnabled && _state->transportMode != TransportMode::WIFI_IS);
+    if (loraAsleepNotice) {
+        snprintf(badges[3], sizeof(badges[3]), "LORA SLEEP");
+    } else {
+        snprintf(badges[3], sizeof(badges[3]), "%s",
+                 _state->transportMode == TransportMode::LORA_ONLY ? "RF" :
+                 _state->transportMode == TransportMode::WIFI_IS ? "IS" : "HYB");
+    }
     snprintf(badges[4], sizeof(badges[4]), _state->sosActive ? "ACTIVO" : "APRS SOS");
+    snprintf(badges[5], sizeof(badges[5]), "DEBUG");
 
-    for (int i = 0; i < 5; i++) {
-        int y = 28 + i * 33;
+    for (int i = 0; i < 6; i++) {
+        int y = 26 + i * 29;
         uint16_t bg = (i == _menuRow) ? (i == 4 ? TFT_MAROON : 0x2965) :
                       (i == 4 && _state->sosActive ? TFT_RED : TFT_BLACK);
-        gfx.fillRoundRect(6, y, 308, 29, 4, bg);
+        gfx.fillRoundRect(6, y, 308, 26, 4, bg);
 
         gfx.setTextSize(2);
-        gfx.setTextColor(i == 4 ? TFT_RED : (i == 2 ? TFT_YELLOW : TFT_WHITE), bg);
+        gfx.setTextColor(i == 4 ? TFT_RED :
+                         (i == 2 ? TFT_YELLOW : (i == 5 ? TFT_CYAN : TFT_WHITE)), bg);
         if (i == 4 && (i == _menuRow || _state->sosActive)) {
             gfx.setTextColor(TFT_WHITE, bg);
         }
-        gfx.setCursor(12, y + 7);
+        gfx.setCursor(12, y + 5);
         gfx.print(items[i]);
 
         gfx.setTextDatum(MR_DATUM);
         gfx.setTextSize(1);
-        gfx.setTextColor(i == 4 ? TFT_YELLOW : TFT_CYAN, bg);
-        gfx.drawString(badges[i], 306, y + 15);
+        uint16_t badgeCol = (i == 4) ? TFT_YELLOW :
+                            (i == 3 && loraAsleepNotice) ? TFT_ORANGE : TFT_CYAN;
+        gfx.setTextColor(badgeCol, bg);
+        gfx.drawString(badges[i], 306, y + 13);
         gfx.setTextDatum(TL_DATUM);
     }
 

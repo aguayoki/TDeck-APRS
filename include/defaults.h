@@ -1,6 +1,9 @@
 #pragma once
 #include <Arduino.h>
 
+// Version del firmware (compartida con APRS-IS login y Monitor RF)
+#define FW_VERSION              "0.1.0-beta.2"
+
 // Identidad pública por defecto (editable en el T-Deck o vía /config/tdeck.json)
 #define PROJECT_NAME            "CA3EAP T-Deck"
 #define PROJECT_WEBSITE         "3eap.cl"
@@ -21,6 +24,11 @@
 #define LORA_SF                 12
 #define LORA_CR                 5
 #define LORA_SYNC_WORD          0x12
+
+// Rutas (Path) RF APRS por defecto (0 = WIDE1-1, 1 = WIDE1-1,WIDE2-1)
+#define DEFAULT_APRS_PATH       "WIDE1-1"
+#define DEFAULT_APRS_SOS_PATH   "WIDE1-1,WIDE2-1"
+#define DEFAULT_APRS_PATH_IDX   0
 
 // Parámetros de red APRS-IS y NTP
 #define APRSIS_PORT             14580

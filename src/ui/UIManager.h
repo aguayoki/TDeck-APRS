@@ -1,10 +1,11 @@
 #pragma once
 #include "types.h"
-#include "core/MessageStore.h"
-#include "radio/TransportManager.h"
-#include "maps/MapManager.h"
-#include "core/ConfigManager.h"
-#include "core/AudioManager.h"
+#include "../core/MessageStore.h"
+#include "../radio/TransportManager.h"
+#include "../maps/MapManager.h"
+#include "../core/ConfigManager.h"
+#include "../core/AudioManager.h"
+#include "../core/DebugLog.h"
 #include <SPI.h>
 #include <TFT_eSPI.h>
 #include <freertos/semphr.h>
@@ -104,7 +105,14 @@ private:
     ActiveView _currentView = ActiveView::MAIN_TRACKER;
 
     bool _screenAsleep = false;
+    bool _pendingDisplayOn = false;
     uint32_t _lastActivityMs = 0;
+
+    bool _debugViewActive = false;
+    DebugFilter _debugFilter = DebugFilter::ALL;
+    int _debugScrollOffset = 0;
+    bool _debugPaused = false;
+    uint32_t _lastDebugVersion = 0;
 
     uint8_t _mapZoom = 14;
     int32_t _mapPanX = 0;
@@ -149,6 +157,7 @@ private:
 
     int _settingsRow = 0;
     bool _editingSetting = false;
+    bool _editingSelector = false;
     String _settingEditBuf = "";
 
     char _statusToast[36] = "";
@@ -167,6 +176,8 @@ private:
     const char* headingToCardinal(float deg);
     const char* getOperatingModeName(OperatingMode m);
     void cycleOperatingMode(int delta);
+    void applyTransportMode(TransportMode mode);
+    void cycleTransportMode();
     void recordQsoStartTime();
     void clearQsoStartTime();
     void openStationModal(const StationInfo& st);
@@ -175,8 +186,15 @@ private:
     void setNavigationTarget(const StationInfo& st);
     void clearNavigationTarget();
     void openChatInbox();
+    void openDebugView();
+    void saveDebugLogToSd();
     void selectChatPeer(const char* peer);
     void sendCurrentMessage();
+
+    bool isEditableTextSetting(int row) const;
+    bool isActionSetting(int row) const;
+    void startEditingOrActionSetting();
+    void confirmEditingSelector();
     void cycleSettingValue(int delta);
     void startEditingPeer();
     void commitEditingPeer();
@@ -210,4 +228,5 @@ private:
     void drawMessagingView(TFT_eSprite& gfx);
     void drawTacticalMapView(TFT_eSprite& gfx);
     void drawSettingsView(TFT_eSprite& gfx);
+    void drawDebugView(TFT_eSprite& gfx);
 };

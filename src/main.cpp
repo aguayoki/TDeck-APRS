@@ -14,6 +14,7 @@
 #include "maps/MapManager.h"
 #include "core/AudioManager.h"
 #include "ui/UIManager.h"
+#include "core/DebugLog.h"
 
 SemaphoreHandle_t spiMutex;
 SystemState sysState{};
@@ -185,6 +186,18 @@ void setup() {
         resolveActivePosition();
     }
 
+    // Reaplica baudrate GPS por si /config/tdeck.json actualizo gpsBaudMode
+    uint32_t targetGpsBaud = (sysState.gpsBaudMode == 1) ? 9600 : 38400;
+    if (targetGpsBaud != sysState.gpsBaudRate) {
+        sysState.gpsBaudRate = targetGpsBaud;
+        Serial1.updateBaudRate(sysState.gpsBaudRate);
+        while (Serial1.available() > 0) Serial1.read();
+    }
+    DebugLog::logf(DebugCat::GPS, false, "GPS init %lu bps (modo %u)",
+                   (unsigned long)sysState.gpsBaudRate, sysState.gpsBaudMode);
+    DebugLog::logf(DebugCat::SYS, !sysState.sdMounted, "SD: %s | Call: %s",
+                   sysState.sdMounted ? "OK" : "NO", sysState.activeCallsign);
+
     msgStore.bindSd(spiMutex, sysState.sdMounted);
     mapMgr.begin(spiMutex);
 
@@ -217,10 +230,15 @@ void loop() {
     static int lastUtcHour = 0;
     static int lastUtcMin = 0;
     static uint32_t lastGpsNvsSaveMs = 0;
+    static bool gpsFixLogged = false;
+    static uint32_t lastBaudSwitchMs = millis();
 
     while (Serial1.available() > 0) {
         char c = (char)Serial1.read();
         if (gps.encode(c)) {
+            if (sysState.nmeaSentences == 0) {
+                DebugLog::logf(DebugCat::GPS, false, "NMEA OK a %lu bps", (unsigned long)sysState.gpsBaudRate);
+            }
             sysState.nmeaSentences++;
             sysState.lastNmeaMs = millis();
 
@@ -237,6 +255,12 @@ void loop() {
                     sysState.lastValidHeading = sysState.courseDeg;
                 }
                 sysState.satellites = gps.satellites.value();
+
+                if (!gpsFixLogged) {
+                    gpsFixLogged = true;
+                    DebugLog::logf(DebugCat::GPS, false, "FIX %.4f,%.4f S:%d",
+                                   sysState.lat, sysState.lon, sysState.satellites);
+                }
 
                 sysState.hasLastGps = true;
                 sysState.lastGpsLat = sysState.lat;
@@ -263,6 +287,10 @@ void loop() {
         sysState.gpsValid = false;
         sysState.speedKmh = 0.0f;
         sysState.satellites = 0;
+        if (gpsFixLogged) {
+            gpsFixLogged = false;
+            DebugLog::log(DebugCat::GPS, true, "FIX perdido");
+        }
     }
 
     resolveActivePosition();
@@ -285,13 +313,15 @@ void loop() {
     formatLocalTimeFromUtc(lastUtcHour, lastUtcMin, sysState.utcOffsetHours,
                            sysState.localTimeStr, sizeof(sysState.localTimeStr));
 
-    static uint32_t lastBaudSwitchMs = 0;
+    // Auto-baud GPS: espera 6s completos antes de alternar 38400 <-> 9600 y limpia buffer RX
     if (sysState.gpsBaudMode == 0 &&
-        (millis() - sysState.lastNmeaMs > 4000) &&
-        (millis() - lastBaudSwitchMs > 4000)) {
+        (millis() - sysState.lastNmeaMs > 6000UL) &&
+        (millis() - lastBaudSwitchMs > 6000UL)) {
         lastBaudSwitchMs = millis();
         sysState.gpsBaudRate = (sysState.gpsBaudRate == 38400) ? 9600 : 38400;
         Serial1.updateBaudRate(sysState.gpsBaudRate);
+        while (Serial1.available() > 0) Serial1.read();
+        DebugLog::logf(DebugCat::GPS, false, "Auto-baud -> %lu bps", (unsigned long)sysState.gpsBaudRate);
     }
 
     static uint32_t lastBatMs = 0;

@@ -1,0 +1,227 @@
+#include "UIManager.h"
+#include <SD.h>
+
+static const char* debugFilterLabel(DebugFilter f) {
+    switch (f) {
+        case DebugFilter::RF:  return "RF";
+        case DebugFilter::IS:  return "IS";
+        case DebugFilter::GPS: return "GPS";
+        case DebugFilter::ERR: return "ERR";
+        default:               return "TODO";
+    }
+}
+
+static char debugCatChar(DebugCat c) {
+    switch (c) {
+        case DebugCat::RF:  return 'R';
+        case DebugCat::IS:  return 'I';
+        case DebugCat::GPS: return 'G';
+        default:            return 'S';
+    }
+}
+
+static uint16_t debugEntryColor(const DebugEntry& e) {
+    if (e.isError) return TFT_RED;
+    switch (e.cat) {
+        case DebugCat::RF:  return TFT_GREEN;
+        case DebugCat::IS:  return TFT_CYAN;
+        case DebugCat::GPS: return TFT_YELLOW;
+        default:            return TFT_LIGHTGREY;
+    }
+}
+
+void UIManager::openDebugView() {
+    _debugViewActive = true;
+    _debugScrollOffset = 0;
+    _debugPaused = false;
+    _lastDebugVersion = DebugLog::getVersion();
+    _stationActionModal = false;
+    _sosConfirmModal = false;
+    _wifiScanModal = false;
+    _newChatModal = false;
+    _editingPeer = false;
+    _editingSetting = false;
+    _needsFullRedraw = true;
+}
+
+void UIManager::saveDebugLogToSd() {
+    if (!_state->sdMounted || !_spiMutex) {
+        showToast("Requiere MicroSD para log");
+        return;
+    }
+
+    char savedName[24] = "";
+    bool ok = false;
+
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+        if (!SD.exists("/debug")) {
+            SD.mkdir("/debug");
+        }
+
+        char filePath[40];
+        uint16_t idx = 1;
+        while (idx < 999) {
+            snprintf(filePath, sizeof(filePath), "/debug/dbg_%04u.txt", idx);
+            if (!SD.exists(filePath)) break;
+            idx++;
+        }
+
+        File f = SD.open(filePath, FILE_WRITE);
+        if (f) {
+            DebugStats st = DebugLog::getStats();
+            f.printf("# CA3EAP T-Deck Debug Log\n");
+            f.printf("# LoRaInit=%d RxBoost=%d RX=%lu ERR=%lu TX=%lu IS_TX=%lu IS_RX=%lu\n",
+                     st.loraInitCode, st.rxBoostCode,
+                     (unsigned long)st.rfRxOk, (unsigned long)st.rfRxErr,
+                     (unsigned long)st.rfTxOk, (unsigned long)st.isTxOk,
+                     (unsigned long)st.isRxOk);
+            f.printf("# GPS=%lu NMEA=%lu\n\n",
+                     (unsigned long)_state->gpsBaudRate,
+                     (unsigned long)_state->nmeaSentences);
+
+            size_t total = DebugLog::getFilteredCount(DebugFilter::ALL);
+            DebugEntry e{};
+            for (size_t i = 0; i < total; i++) {
+                if (!DebugLog::getFilteredEntry(DebugFilter::ALL, i, e)) break;
+                f.printf("[%lu][%c]%s %s\n",
+                         (unsigned long)(e.ms / 1000UL),
+                         debugCatChar(e.cat),
+                         e.isError ? "[ERR]" : "",
+                         e.text);
+            }
+            f.close();
+            snprintf(savedName, sizeof(savedName), "dbg_%04u.txt", idx);
+            ok = true;
+        }
+        xSemaphoreGive(_spiMutex);
+    }
+
+    if (ok) {
+        if (_audio) _audio->play(TonePattern::TX_CLICK);
+        char toast[36];
+        snprintf(toast, sizeof(toast), "Log: %s", savedName);
+        showToast(toast);
+    } else {
+        showToast("Error guardando log");
+    }
+}
+
+void UIManager::drawDebugView(TFT_eSprite& gfx) {
+    DebugStats st = DebugLog::getStats();
+    size_t total = DebugLog::getFilteredCount(_debugFilter);
+    _lastDebugVersion = DebugLog::getVersion();
+
+    if (total == 0) _debugScrollOffset = 0;
+    else if (_debugScrollOffset >= (int)total) _debugScrollOffset = (int)total - 1;
+
+    // Panel de telemetria de radio / GPS
+    gfx.fillRoundRect(4, 25, 312, 22, 3, 0x1082);
+    gfx.drawRoundRect(4, 25, 312, 22, 3, 0x2965);
+    gfx.setTextSize(1);
+
+    char initStr[10], bstStr[10];
+    if (st.loraInitCode == -999) strcpy(initStr, "--");
+    else snprintf(initStr, sizeof(initStr), "%d", st.loraInitCode);
+    if (st.rxBoostCode == -999) strcpy(bstStr, "--");
+    else snprintf(bstStr, sizeof(bstStr), "%d", st.rxBoostCode);
+
+    gfx.setTextColor((st.loraInitCode == 0 && st.rxBoostCode == 0) ? TFT_GREEN :
+                     (st.loraInitCode == -999 ? TFT_YELLOW : TFT_RED), 0x1082);
+    gfx.setCursor(8, 27);
+    gfx.printf("L:%s B:%s", initStr, bstStr);
+
+    gfx.setTextColor(TFT_CYAN, 0x1082);
+    gfx.setCursor(86, 27);
+    if (st.hasLastRx) {
+        gfx.printf("RSSI:%.0f S:%.1f", st.lastRssi, st.lastSnr);
+    } else {
+        gfx.print("RSSI:-- S:--");
+    }
+
+    gfx.setTextDatum(TR_DATUM);
+    gfx.setTextColor(_debugPaused ? TFT_ORANGE : TFT_GREEN, 0x1082);
+    gfx.drawString(_debugPaused ? "PAUSA" : "VIVO", 312, 27);
+    gfx.setTextDatum(TL_DATUM);
+
+    gfx.setTextColor(TFT_LIGHTGREY, 0x1082);
+    gfx.setCursor(8, 37);
+    gfx.printf("RX:%lu E:%lu TX:%lu IS:%lu G:%lu N:%lu",
+               (unsigned long)st.rfRxOk,
+               (unsigned long)st.rfRxErr,
+               (unsigned long)st.rfTxOk,
+               (unsigned long)st.isTxOk,
+               (unsigned long)_state->gpsBaudRate,
+               (unsigned long)_state->nmeaSentences);
+
+    // Barra de filtros y acciones rapidas
+    gfx.fillRoundRect(4, 49, 152, 15, 3, 0x18E3);
+    gfx.setTextColor(TFT_CYAN, 0x18E3);
+    gfx.setCursor(8, 53);
+    gfx.printf("[%s] %u/%u -%d",
+               debugFilterLabel(_debugFilter),
+               (unsigned)total,
+               (unsigned)DebugLog::kMaxEntries,
+               _debugScrollOffset);
+
+    gfx.fillRoundRect(160, 49, 72, 15, 3, TFT_MAROON);
+    gfx.setTextDatum(MC_DATUM);
+    gfx.setTextColor(TFT_WHITE, TFT_MAROON);
+    gfx.drawString("LIMPIAR", 196, 56);
+
+    gfx.fillRoundRect(236, 49, 80, 15, 3, 0x03E0);
+    gfx.setTextColor(TFT_WHITE, 0x03E0);
+    gfx.drawString("LOG -> SD", 276, 56);
+    gfx.setTextDatum(TL_DATUM);
+
+    // Area tipo terminal serie (de abajo hacia arriba)
+    gfx.fillRect(4, 66, 312, 138, TFT_BLACK);
+    gfx.drawRect(4, 66, 312, 138, 0x2965);
+
+    if (total == 0) {
+        gfx.setTextColor(TFT_DARKGREY, TFT_BLACK);
+        gfx.setCursor(10, 86);
+        gfx.print("Sin eventos para este filtro.");
+        gfx.setCursor(10, 100);
+        gfx.print("TB Arr/Abj: Scroll | Izq/Der: Filtro");
+        gfx.setCursor(10, 114);
+        gfx.print("Click TB/Esp: Pausa | S: SD | D: Salir");
+    } else {
+        const int kCharsPerLine = 50;
+        const int kLineH = 9;
+        int yBottom = 201;
+        int endIdx = (int)total - 1 - _debugScrollOffset;
+
+        for (int idx = endIdx; idx >= 0 && yBottom > 70; idx--) {
+            DebugEntry e{};
+            if (!DebugLog::getFilteredEntry(_debugFilter, (size_t)idx, e)) continue;
+
+            char full[140];
+            snprintf(full, sizeof(full), "%lu%c %s",
+                     (unsigned long)(e.ms / 1000UL),
+                     debugCatChar(e.cat),
+                     e.text);
+
+            int textLen = (int)strlen(full);
+            int numLines = max(1, (textLen + kCharsPerLine - 1) / kCharsPerLine);
+            if (numLines > 3) numLines = 3;
+
+            int entryH = numLines * kLineH + 2;
+            int startY = yBottom - entryH;
+            if (startY < 68) break;
+
+            gfx.setTextColor(debugEntryColor(e), TFT_BLACK);
+            for (int ln = 0; ln < numLines; ln++) {
+                int sStart = ln * kCharsPerLine;
+                int sLen = min(kCharsPerLine, textLen - sStart);
+                char lineBuf[52];
+                memcpy(lineBuf, full + sStart, sLen);
+                lineBuf[sLen] = '\0';
+                gfx.setCursor(8, startY + ln * kLineH);
+                gfx.print(lineBuf);
+            }
+            yBottom = startY - 1;
+        }
+    }
+
+    drawBottomButtons(gfx, _debugPaused ? "VIVO" : "PAUSA", "FILTRO", "ATRAS", TFT_DARKCYAN);
+}

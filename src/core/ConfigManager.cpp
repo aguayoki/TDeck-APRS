@@ -6,6 +6,9 @@
 #include <cctype>
 #include <cmath>
 
+static_assert(ConfigManager::kAprsPathCount == 2,
+              "Actualiza kAprsPathCount a 2 en src/core/ConfigManager.h");
+
 static Preferences prefs;
 
 static const float kLoRaFreqValues[ConfigManager::kLoRaFreqCount] = {
@@ -37,17 +40,13 @@ static const char* kLoRaPowerLabels[ConfigManager::kLoRaPowerCount] = {
 };
 
 static const char* kAprsPathValues[ConfigManager::kAprsPathCount] = {
-    "WIDE1-1,WIDE2-1",
-    "WIDE1-1",
-    "WIDE2-1",
-    ""
+    DEFAULT_APRS_PATH,      // 0: WIDE1-1 (estandar)
+    DEFAULT_APRS_SOS_PATH   // 1: WIDE1-1,WIDE2-1 (rural / montana)
 };
 
 static const char* kAprsPathLabels[ConfigManager::kAprsPathCount] = {
-    "WIDE1-1,WIDE2-1",
-    "WIDE1-1",
-    "WIDE2-1",
-    "DIRECTO"
+    "WIDE1-1 (Std)",
+    "1-1, 2-1 (Rural)"
 };
 
 static const char* kAprsIsServers[ConfigManager::kAprsServerCount] = {
@@ -74,11 +73,11 @@ const char* ConfigManager::getLoRaPowerLabel(uint8_t idx) {
 }
 
 const char* ConfigManager::getAprsPath(uint8_t idx) {
-    return kAprsPathValues[idx % kAprsPathCount];
+    return (idx < kAprsPathCount) ? kAprsPathValues[idx] : kAprsPathValues[DEFAULT_APRS_PATH_IDX];
 }
 
 const char* ConfigManager::getAprsPathLabel(uint8_t idx) {
-    return kAprsPathLabels[idx % kAprsPathCount];
+    return (idx < kAprsPathCount) ? kAprsPathLabels[idx] : kAprsPathLabels[DEFAULT_APRS_PATH_IDX];
 }
 
 const char* ConfigManager::getAprsIsServer(uint8_t idx) {
@@ -94,7 +93,7 @@ uint16_t ConfigManager::computeAprsPasscode(const char* callsign) {
     char base[12];
     int j = 0;
     for (int i = 0; callsign[i] != '\0' && callsign[i] != '-' && j < 10; i++) {
-        base[j++] = (char)toupper(callsign[i]);
+        base[j++] = (char)toupper((unsigned char)callsign[i]);
     }
     base[j] = '\0';
 
@@ -125,8 +124,8 @@ bool ConfigManager::maidenheadToLatLon(const char* grid, double& outLat, double&
     size_t len = strlen(grid);
     if (len != 4 && len != 6) return false;
 
-    char c0 = (char)toupper(grid[0]);
-    char c1 = (char)toupper(grid[1]);
+    char c0 = (char)toupper((unsigned char)grid[0]);
+    char c1 = (char)toupper((unsigned char)grid[1]);
     char c2 = grid[2];
     char c3 = grid[3];
     if (c0 < 'A' || c0 > 'R' || c1 < 'A' || c1 > 'R') return false;
@@ -136,8 +135,8 @@ bool ConfigManager::maidenheadToLatLon(const char* grid, double& outLat, double&
     double lat = (c1 - 'A') * 10.0 + (c3 - '0') * 1.0;
 
     if (len == 6) {
-        char c4 = (char)toupper(grid[4]);
-        char c5 = (char)toupper(grid[5]);
+        char c4 = (char)toupper((unsigned char)grid[4]);
+        char c5 = (char)toupper((unsigned char)grid[5]);
         if (c4 < 'A' || c4 > 'X' || c5 < 'A' || c5 > 'X') return false;
         lon += (c4 - 'A') * (2.0 / 24.0) + (1.0 / 24.0);
         lat += (c5 - 'A') * (1.0 / 24.0) + (1.0 / 48.0);
@@ -182,7 +181,8 @@ void ConfigManager::bindSd(SemaphoreHandle_t spiMutex, bool sdMounted) {
 void ConfigManager::load(SystemState& state) {
     prefs.begin("3eap_deck", true);
 
-    state.transportMode    = (TransportMode)prefs.getUChar("tmode", (uint8_t)TransportMode::AUTO_HYBRID);
+    uint8_t rawTmode       = prefs.getUChar("tmode", (uint8_t)TransportMode::AUTO_HYBRID);
+    state.transportMode    = (rawTmode <= 2) ? (TransportMode)rawTmode : TransportMode::AUTO_HYBRID;
     state.operatingMode    = (OperatingMode)prefs.getUChar("op_mode", (uint8_t)OperatingMode::WALK);
     state.positionMode     = (PositionMode)prefs.getUChar("pos_mode", (uint8_t)PositionMode::AUTO_PRIO);
     state.soundAlertMode   = (SoundAlertMode)prefs.getUChar("snd_al", (uint8_t)SoundAlertMode::ALL);
@@ -194,11 +194,15 @@ void ConfigManager::load(SystemState& state) {
     state.screenTimeoutSec = prefs.getUChar("scr_to", 60);
     state.screenBrightness = prefs.getUChar("scr_br", 80);
     state.gpsBaudMode      = prefs.getUChar("gps_bm", 0);
+    if (state.gpsBaudMode > 2) state.gpsBaudMode = 0;
     state.utcOffsetHours   = prefs.getChar("utc_off", LOCAL_UTC_OFFSET_HOURS);
 
     state.loraFreqIdx      = prefs.getUChar("l_freq", 0) % kLoRaFreqCount;
     state.loraPowerIdx     = prefs.getUChar("l_pwr", 0) % kLoRaPowerCount;
-    state.aprsPathIdx      = prefs.getUChar("a_path", 0) % kAprsPathCount;
+
+    uint8_t rawPath        = prefs.getUChar("a_path", DEFAULT_APRS_PATH_IDX);
+    state.aprsPathIdx      = (rawPath < kAprsPathCount) ? rawPath : DEFAULT_APRS_PATH_IDX;
+
     state.aprsIsServerIdx  = prefs.getUChar("a_srv", 0) % kAprsServerCount;
 
     state.modeSymbols[0]   = (char)prefs.getUChar("sym_wlk", (uint8_t)'[');
@@ -252,6 +256,8 @@ void ConfigManager::load(SystemState& state) {
 void ConfigManager::save(const SystemState& state) {
     prefs.begin("3eap_deck", false);
 
+    uint8_t safePath = (state.aprsPathIdx < kAprsPathCount) ? state.aprsPathIdx : DEFAULT_APRS_PATH_IDX;
+
     prefs.putUChar("tmode", (uint8_t)state.transportMode);
     prefs.putUChar("op_mode", (uint8_t)state.operatingMode);
     prefs.putUChar("pos_mode", (uint8_t)state.positionMode);
@@ -263,12 +269,12 @@ void ConfigManager::save(const SystemState& state) {
     prefs.putBool("auto_ssid", state.autoSsidByMode);
     prefs.putUChar("scr_to", state.screenTimeoutSec);
     prefs.putUChar("scr_br", state.screenBrightness);
-    prefs.putUChar("gps_bm", state.gpsBaudMode);
+    prefs.putUChar("gps_bm", (state.gpsBaudMode <= 2) ? state.gpsBaudMode : 0);
     prefs.putChar("utc_off", state.utcOffsetHours);
 
     prefs.putUChar("l_freq", state.loraFreqIdx % kLoRaFreqCount);
     prefs.putUChar("l_pwr", state.loraPowerIdx % kLoRaPowerCount);
-    prefs.putUChar("a_path", state.aprsPathIdx % kAprsPathCount);
+    prefs.putUChar("a_path", safePath);
     prefs.putUChar("a_srv", state.aprsIsServerIdx % kAprsServerCount);
 
     prefs.putUChar("sym_wlk", (uint8_t)state.modeSymbols[0]);
@@ -326,6 +332,8 @@ bool ConfigManager::exportToSd(const SystemState& state) {
         SD.mkdir("/config");
     }
 
+    uint8_t safePath = (state.aprsPathIdx < kAprsPathCount) ? state.aprsPathIdx : DEFAULT_APRS_PATH_IDX;
+
     File f = SD.open("/config/tdeck.json", FILE_WRITE);
     bool ok = false;
     if (f) {
@@ -342,7 +350,7 @@ bool ConfigManager::exportToSd(const SystemState& state) {
         f.printf("  \"transportMode\": %u,\n", (unsigned)state.transportMode);
         f.printf("  \"loraFreqIdx\": %u,\n", (unsigned)state.loraFreqIdx);
         f.printf("  \"loraPowerIdx\": %u,\n", (unsigned)state.loraPowerIdx);
-        f.printf("  \"aprsPathIdx\": %u,\n", (unsigned)state.aprsPathIdx);
+        f.printf("  \"aprsPathIdx\": %u,\n", (unsigned)safePath);
         f.printf("  \"aprsIsServerIdx\": %u,\n", (unsigned)state.aprsIsServerIdx);
         f.printf("  \"smartBeaconing\": %s,\n", state.smartBeaconing ? "true" : "false");
         f.printf("  \"soundAlertMode\": %u,\n", (unsigned)state.soundAlertMode);
@@ -478,11 +486,15 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
 
     if (parseJsonString(json, "callsign", buf, sizeof(state.baseCallsign)) && strlen(buf) > 0) {
         strncpy(state.baseCallsign, buf, sizeof(state.baseCallsign) - 1);
-        for (size_t i = 0; state.baseCallsign[i]; i++) state.baseCallsign[i] = (char)toupper(state.baseCallsign[i]);
+        state.baseCallsign[sizeof(state.baseCallsign) - 1] = '\0';
+        for (size_t i = 0; state.baseCallsign[i]; i++) {
+            state.baseCallsign[i] = (char)toupper((unsigned char)state.baseCallsign[i]);
+        }
     }
     if (parseJsonBool(json, "autoSsidByMode", bVal)) state.autoSsidByMode = bVal;
     if (parseJsonString(json, "comment", buf, sizeof(state.aprsComment))) {
         strncpy(state.aprsComment, buf, sizeof(state.aprsComment) - 1);
+        state.aprsComment[sizeof(state.aprsComment) - 1] = '\0';
     }
     if (parseJsonInt(json, "positionMode", iVal)) state.positionMode = (PositionMode)(constrain(iVal, 0, 2));
     if (parseJsonDouble(json, "manualLat", dVal) && dVal >= -90.0 && dVal <= 90.0) state.manualLat = dVal;
@@ -493,6 +505,7 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
         double gLat = 0.0, gLon = 0.0;
         if (maidenheadToLatLon(buf, gLat, gLon)) {
             strncpy(state.manualGrid, buf, sizeof(state.manualGrid) - 1);
+            state.manualGrid[sizeof(state.manualGrid) - 1] = '\0';
             // Si no venían lat/lon explícitos distintos, sincronizar
             if (!parseJsonDouble(json, "manualLat", dVal)) {
                 state.manualLat = gLat;
@@ -505,7 +518,9 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
     if (parseJsonInt(json, "transportMode", iVal)) state.transportMode = (TransportMode)(constrain(iVal, 0, 2));
     if (parseJsonInt(json, "loraFreqIdx", iVal)) state.loraFreqIdx = (uint8_t)constrain(iVal, 0, kLoRaFreqCount - 1);
     if (parseJsonInt(json, "loraPowerIdx", iVal)) state.loraPowerIdx = (uint8_t)constrain(iVal, 0, kLoRaPowerCount - 1);
-    if (parseJsonInt(json, "aprsPathIdx", iVal)) state.aprsPathIdx = (uint8_t)constrain(iVal, 0, kAprsPathCount - 1);
+    if (parseJsonInt(json, "aprsPathIdx", iVal)) {
+        state.aprsPathIdx = (iVal >= 0 && iVal < kAprsPathCount) ? (uint8_t)iVal : DEFAULT_APRS_PATH_IDX;
+    }
     if (parseJsonInt(json, "aprsIsServerIdx", iVal)) state.aprsIsServerIdx = (uint8_t)constrain(iVal, 0, kAprsServerCount - 1);
     if (parseJsonBool(json, "smartBeaconing", bVal)) state.smartBeaconing = bVal;
     if (parseJsonInt(json, "soundAlertMode", iVal)) state.soundAlertMode = (SoundAlertMode)(constrain(iVal, 0, 2));
@@ -517,13 +532,14 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
 
     if (parseJsonString(json, "mapApiKey", buf, sizeof(state.mapApiKey))) {
         strncpy(state.mapApiKey, buf, sizeof(state.mapApiKey) - 1);
+        state.mapApiKey[sizeof(state.mapApiKey) - 1] = '\0';
     }
-    if (parseJsonString(json, "wifi1Ssid", buf, 33)) strncpy(state.wifiSsids[0], buf, 32);
-    if (parseJsonString(json, "wifi1Pass", buf, 33)) strncpy(state.wifiPasses[0], buf, 32);
-    if (parseJsonString(json, "wifi2Ssid", buf, 33)) strncpy(state.wifiSsids[1], buf, 32);
-    if (parseJsonString(json, "wifi2Pass", buf, 33)) strncpy(state.wifiPasses[1], buf, 32);
-    if (parseJsonString(json, "wifi3Ssid", buf, 33)) strncpy(state.wifiSsids[2], buf, 32);
-    if (parseJsonString(json, "wifi3Pass", buf, 33)) strncpy(state.wifiPasses[2], buf, 32);
+    if (parseJsonString(json, "wifi1Ssid", buf, 33)) { strncpy(state.wifiSsids[0], buf, 32); state.wifiSsids[0][32] = '\0'; }
+    if (parseJsonString(json, "wifi1Pass", buf, 33)) { strncpy(state.wifiPasses[0], buf, 32); state.wifiPasses[0][32] = '\0'; }
+    if (parseJsonString(json, "wifi2Ssid", buf, 33)) { strncpy(state.wifiSsids[1], buf, 32); state.wifiSsids[1][32] = '\0'; }
+    if (parseJsonString(json, "wifi2Pass", buf, 33)) { strncpy(state.wifiPasses[1], buf, 32); state.wifiPasses[1][32] = '\0'; }
+    if (parseJsonString(json, "wifi3Ssid", buf, 33)) { strncpy(state.wifiSsids[2], buf, 32); state.wifiSsids[2][32] = '\0'; }
+    if (parseJsonString(json, "wifi3Pass", buf, 33)) { strncpy(state.wifiPasses[2], buf, 32); state.wifiPasses[2][32] = '\0'; }
 
     applyOperatingMode(state);
     state.radioConfigDirty = true;

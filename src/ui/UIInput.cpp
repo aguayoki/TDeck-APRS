@@ -2,6 +2,20 @@
 #include "pin_config.h"
 #include <Wire.h>
 
+static const char* getBeaconFailReason(const SystemState* st) {
+    if (!st->hasValidPosition) return "Sin ubicacion valida";
+    if (st->transportMode == TransportMode::LORA_ONLY && !st->loraEnabled) {
+        return "LoRa en SLEEP";
+    }
+    if (st->transportMode == TransportMode::WIFI_IS && !st->aprsIsConnected) {
+        return "APRS-IS desconectado";
+    }
+    if (!st->loraEnabled && !st->aprsIsConnected) {
+        return "LoRa SLEEP e IS OFF";
+    }
+    return "Fallo TX (ver Monitor RF)";
+}
+
 void UIManager::pollKeyboard() {
     static uint32_t lastKbPollMs = 0;
     static uint32_t lastLockNoticeMs = 0;
@@ -31,14 +45,17 @@ void UIManager::pollKeyboard() {
 }
 
 void UIManager::handleCharInput(char c) {
-    if (_currentView == ActiveView::SETTINGS && _editingSetting) {
+    if (!_debugViewActive && _currentView == ActiveView::SETTINGS && _editingSetting) {
         bool isNumericRow = (_settingsRow >= SET_MAN_LAT && _settingsRow <= SET_MAN_ALT);
         size_t maxLen = (_settingsRow == SET_CALLSIGN) ? 9 :
                         (_settingsRow == SET_MAN_GRID ? 6 :
                         (_settingsRow == SET_COMMENT ? 42 :
                         (_settingsRow == SET_MAP_API_KEY ? 46 : (isNumericRow ? 11 : 32))));
 
-        if (c == '\r' || c == '\n') {
+        if (c == 0x1B) {
+            _editingSetting = false;
+            _needsFullRedraw = true;
+        } else if (c == '\r' || c == '\n') {
             commitEditingSetting();
         } else if (c == '\b' || c == 0x7F) {
             if (_settingEditBuf.length() > 0) {
@@ -58,8 +75,22 @@ void UIManager::handleCharInput(char c) {
         return;
     }
 
-    if ((_currentView == ActiveView::MESSAGING || _currentView == ActiveView::CHAT_INBOX) && _editingPeer) {
-        if (c == '\r' || c == '\n' || c == '\t') {
+    if (!_debugViewActive && _currentView == ActiveView::SETTINGS && _editingSelector) {
+        if (c == '\r' || c == '\n' || c == 0x1B) {
+            confirmEditingSelector();
+        } else if (c == '-' || c == '_' || c == '<' || c == ',') {
+            cycleSettingValue(-1);
+        } else if (c == '+' || c == '=' || c == '>' || c == '.') {
+            cycleSettingValue(1);
+        }
+        return;
+    }
+
+    if (!_debugViewActive && (_currentView == ActiveView::MESSAGING || _currentView == ActiveView::CHAT_INBOX) && _editingPeer) {
+        if (c == 0x1B) {
+            _editingPeer = false;
+            _needsFullRedraw = true;
+        } else if (c == '\r' || c == '\n' || c == '\t') {
             commitEditingPeer();
         } else if (c == '\b' || c == 0x7F) {
             if (_peerEditBuf.length() > 0) {
@@ -74,7 +105,51 @@ void UIManager::handleCharInput(char c) {
         return;
     }
 
+    if (_debugViewActive) {
+        char upChar = (char)toupper(c);
+        if (c == 0x1B || upChar == 'D') {
+            _debugViewActive = false;
+            _currentView = ActiveView::MENU_SCREEN;
+        } else if (c == ' ') {
+            _debugPaused = !_debugPaused;
+            showToast(_debugPaused ? "Debug PAUSADO" : "Debug EN VIVO");
+        } else if (upChar == 'F' || c == '\t') {
+            _debugFilter = (DebugFilter)(((int)_debugFilter + 1) % 5);
+            _debugScrollOffset = 0;
+        } else if (upChar == 'C') {
+            DebugLog::clear();
+            _debugScrollOffset = 0;
+            showToast("Log RF limpiado");
+        } else if (upChar == 'S') {
+            saveDebugLogToSd();
+        } else if (upChar == 'P') {
+            captureScreenshotToSd();
+        } else if (upChar == 'W') {
+            cycleTransportMode();
+        } else if (upChar == 'Z') {
+            sleepScreenNow();
+        } else if (c >= '1' && c <= '5') {
+            _debugViewActive = false;
+            if (c == '1') _currentView = ActiveView::MAIN_TRACKER;
+            else if (c == '2') _currentView = ActiveView::STATION_LIST;
+            else if (c == '3') openChatInbox();
+            else if (c == '4') _currentView = ActiveView::TACTICAL_MAP;
+            else if (c == '5') _currentView = ActiveView::MENU_SCREEN;
+        }
+        _needsFullRedraw = true;
+        return;
+    }
+
+    if (_currentView == ActiveView::SETTINGS && (c == '\r' || c == '\n')) {
+        startEditingOrActionSetting();
+        return;
+    }
+
     if (_currentView == ActiveView::MESSAGING) {
+        if (c == 0x1B) {
+            openChatInbox();
+            return;
+        }
         if (c == '@' || c == '\t') {
             startEditingPeer();
             return;
@@ -106,7 +181,7 @@ void UIManager::handleCharInput(char c) {
     }
 
     if (_currentView == ActiveView::TACTICAL_MAP) {
-        char upChar = toupper(c);
+        char upChar = (char)toupper(c);
         if ((upChar == 'I' || c == '+' || c == '=') && _mapZoom < 16) {
             _mapZoom++;
             _needsFullRedraw = true;
@@ -138,6 +213,7 @@ void UIManager::handleCharInput(char c) {
             _sosConfirmModal = false;
             _wifiScanModal = false;
             _editingSetting = false;
+            _editingSelector = false;
             _needsFullRedraw = true;
             break;
         case '2':
@@ -145,25 +221,37 @@ void UIManager::handleCharInput(char c) {
             _currentView = ActiveView::STATION_LIST;
             _selectedStationIdx = 0;
             _stationActionModal = false;
+            _editingSetting = false;
+            _editingSelector = false;
             _needsFullRedraw = true;
             break;
         case '3':
         case 'C':
+            _editingSetting = false;
+            _editingSelector = false;
             openChatInbox();
             break;
         case '4':
         case 'M':
             _currentView = ActiveView::TACTICAL_MAP;
             _selectedMapCallsign[0] = '\0';
+            _editingSetting = false;
+            _editingSelector = false;
             _needsFullRedraw = true;
             break;
         case '5':
         case 'S':
             _currentView = ActiveView::MENU_SCREEN;
             _editingSetting = false;
+            _editingSelector = false;
             _sosConfirmModal = false;
             _wifiScanModal = false;
             _needsFullRedraw = true;
+            break;
+        case 'D':
+            _editingSetting = false;
+            _editingSelector = false;
+            openDebugView();
             break;
         case 'P':
             captureScreenshotToSd();
@@ -187,16 +275,12 @@ void UIManager::handleCharInput(char c) {
                 if (_audio) _audio->play(TonePattern::TX_CLICK);
                 showToast("Baliza TX enviada");
             } else {
-                showToast("Sin ubicacion valida para TX");
+                showToast(getBeaconFailReason(_state));
             }
             break;
-        case 'W': {
-            int next = ((int)_state->transportMode + 1) % 3;
-            _state->transportMode = (TransportMode)next;
-            _config->save(*_state);
-            _needsFullRedraw = true;
+        case 'W':
+            cycleTransportMode();
             break;
-        }
     }
 }
 
@@ -213,6 +297,7 @@ void UIManager::pollTrackball() {
     static uint32_t clickDownMs = 0;
     static bool longPressHandled = false;
     static bool tbClickSeenHigh = false;
+    static bool tbWakeSwallow = false;
     static uint32_t lastLockNoticeMs = 0;
 
     if (click == HIGH) {
@@ -224,9 +309,10 @@ void UIManager::pollTrackball() {
             clickDownMs = now;
             longPressHandled = false;
             if (_screenAsleep) {
+                tbWakeSwallow = true;
                 wakeScreen();
             }
-        } else if (!longPressHandled && (now - clickDownMs >= 1500UL)) {
+        } else if (!longPressHandled && !tbWakeSwallow && (now - clickDownMs >= 1500UL)) {
             longPressHandled = true;
             registerActivity();
             _state->deviceLocked = !_state->deviceLocked;
@@ -248,6 +334,9 @@ void UIManager::pollTrackball() {
     }
 
     if (_state->deviceLocked) {
+        if (click == HIGH && _prevTbClick == LOW) {
+            tbWakeSwallow = false;
+        }
         if (anyMove) {
             _prevTbUp = up; _prevTbDown = down;
             _prevTbLeft = left; _prevTbRight = right;
@@ -265,7 +354,10 @@ void UIManager::pollTrackball() {
         if (now - lastMoveMs > 130) {
             lastMoveMs = now;
             registerActivity();
-            if (_sosConfirmModal) {
+            if (_debugViewActive) {
+                _debugFilter = (DebugFilter)(((int)_debugFilter + 4) % 5);
+                _debugScrollOffset = 0;
+            } else if (_sosConfirmModal) {
                 _sosConfirmOption = 0;
             } else if (_stationActionModal) {
                 _stationActionOption = (_stationActionOption + 2) % 3;
@@ -289,7 +381,7 @@ void UIManager::pollTrackball() {
                         _selectedMapCallsign[0] = '\0';
                         break;
                     case ActiveView::SETTINGS:
-                        if (!_editingSetting) cycleSettingValue(-1);
+                        if (_editingSelector) cycleSettingValue(-1);
                         break;
                     default: break;
                 }
@@ -303,7 +395,10 @@ void UIManager::pollTrackball() {
         if (now - lastMoveMs > 130) {
             lastMoveMs = now;
             registerActivity();
-            if (_sosConfirmModal) {
+            if (_debugViewActive) {
+                _debugFilter = (DebugFilter)(((int)_debugFilter + 1) % 5);
+                _debugScrollOffset = 0;
+            } else if (_sosConfirmModal) {
                 _sosConfirmOption = 1;
             } else if (_stationActionModal) {
                 _stationActionOption = (_stationActionOption + 1) % 3;
@@ -327,7 +422,7 @@ void UIManager::pollTrackball() {
                         _selectedMapCallsign[0] = '\0';
                         break;
                     case ActiveView::SETTINGS:
-                        if (!_editingSetting) cycleSettingValue(1);
+                        if (_editingSelector) cycleSettingValue(1);
                         break;
                     default: break;
                 }
@@ -341,7 +436,10 @@ void UIManager::pollTrackball() {
         if (now - lastMoveMs > 110) {
             lastMoveMs = now;
             registerActivity();
-            if (_sosConfirmModal) {
+            if (_debugViewActive) {
+                size_t total = DebugLog::getFilteredCount(_debugFilter);
+                if (total > 0 && _debugScrollOffset + 1 < (int)total) _debugScrollOffset++;
+            } else if (_sosConfirmModal) {
                 _sosConfirmOption = (_sosConfirmOption + 1) % 2;
             } else if (_stationActionModal) {
                 _stationActionOption = (_stationActionOption + 2) % 3;
@@ -371,7 +469,7 @@ void UIManager::pollTrackball() {
                         _selectedMapCallsign[0] = '\0';
                         break;
                     case ActiveView::SETTINGS:
-                        if (!_editingSetting && _settingsRow > 0) _settingsRow--;
+                        if (!_editingSetting && !_editingSelector && _settingsRow > 0) _settingsRow--;
                         break;
                     default: break;
                 }
@@ -385,7 +483,9 @@ void UIManager::pollTrackball() {
         if (now - lastMoveMs > 110) {
             lastMoveMs = now;
             registerActivity();
-            if (_sosConfirmModal) {
+            if (_debugViewActive) {
+                if (_debugScrollOffset > 0) _debugScrollOffset--;
+            } else if (_sosConfirmModal) {
                 _sosConfirmOption = (_sosConfirmOption + 1) % 2;
             } else if (_stationActionModal) {
                 _stationActionOption = (_stationActionOption + 1) % 3;
@@ -399,7 +499,7 @@ void UIManager::pollTrackball() {
                         if (_homeRxIdx + 1 < (int)_store->getStationCount()) _homeRxIdx++;
                         break;
                     case ActiveView::MENU_SCREEN:
-                        if (_menuRow < 4) _menuRow++;
+                        if (_menuRow < 5) _menuRow++;
                         break;
                     case ActiveView::STATION_LIST:
                         if (_selectedStationIdx + 1 < (int)getFilteredStationCount()) _selectedStationIdx++;
@@ -415,7 +515,7 @@ void UIManager::pollTrackball() {
                         _selectedMapCallsign[0] = '\0';
                         break;
                     case ActiveView::SETTINGS:
-                        if (!_editingSetting && _settingsRow < (SET_TOTAL_COUNT - 1)) _settingsRow++;
+                        if (!_editingSetting && !_editingSelector && _settingsRow < (SET_TOTAL_COUNT - 1)) _settingsRow++;
                         break;
                     default: break;
                 }
@@ -424,11 +524,19 @@ void UIManager::pollTrackball() {
         }
     }
 
-    if (click == HIGH && _prevTbClick == LOW && !longPressHandled && tbClickSeenHigh) {
-        if (now - lastClickMs > 80) {
+    if (click == HIGH && _prevTbClick == LOW) {
+        if (tbWakeSwallow) {
+            tbWakeSwallow = false;
+            _prevTbClick = click;
+            return;
+        }
+        if (!longPressHandled && tbClickSeenHigh && (now - lastClickMs > 80)) {
             lastClickMs = now;
             registerActivity();
-            if (_sosConfirmModal) {
+            if (_debugViewActive) {
+                _debugPaused = !_debugPaused;
+                showToast(_debugPaused ? "Debug PAUSADO" : "Debug EN VIVO");
+            } else if (_sosConfirmModal) {
                 if (_sosConfirmOption == 1) activateSosMode();
                 else _sosConfirmModal = false;
             } else if (_stationActionModal) {
@@ -469,14 +577,20 @@ void UIManager::pollTrackball() {
                                 if (_audio) _audio->play(TonePattern::TX_CLICK);
                                 showToast("Baliza TX enviada");
                             } else {
-                                showToast("Sin ubicacion valida");
+                                showToast(getBeaconFailReason(_state));
                             }
                         }
-                        else if (_menuRow == 3) { _currentView = ActiveView::SETTINGS; _settingsRow = 0; _editingSetting = false; }
+                        else if (_menuRow == 3) {
+                            _currentView = ActiveView::SETTINGS;
+                            _settingsRow = 0;
+                            _editingSetting = false;
+                            _editingSelector = false;
+                        }
                         else if (_menuRow == 4) {
                             if (_state->sosActive) deactivateSosMode();
                             else { _sosConfirmModal = true; _sosConfirmOption = 0; }
                         }
+                        else if (_menuRow == 5) { openDebugView(); }
                         break;
                     }
                     case ActiveView::STATION_LIST: {
@@ -517,7 +631,8 @@ void UIManager::pollTrackball() {
                     }
                     case ActiveView::SETTINGS: {
                         if (_editingSetting) commitEditingSetting();
-                        else cycleSettingValue(1);
+                        else if (_editingSelector) confirmEditingSelector();
+                        else startEditingOrActionSetting();
                         break;
                     }
                 }
@@ -574,19 +689,57 @@ void UIManager::pollTouch() {
 
                     if (ty <= 23) {
                         if (tx < msgX - 2) {
+                            _debugViewActive = false;
                             _stationActionModal = false;
                             _sosConfirmModal = false;
                             _wifiScanModal = false;
                             _newChatModal = false;
                             _editingPeer = false;
                             _editingSetting = false;
+                            _editingSelector = false;
                             _currentView = ActiveView::MAIN_TRACKER;
                             _needsFullRedraw = true;
                         } else if (tx <= msgX + 36) {
+                            _debugViewActive = false;
+                            _editingSetting = false;
+                            _editingSelector = false;
                             openChatInbox();
-                        } else if (tx >= 124 && tx <= 196) {
+                        } else if (tx >= 128 && tx <= 180) {
                             recordQsoStartTime();
+                        } else if (tx >= 218 && tx <= 278 && !_editingSetting && !_editingSelector) {
+                            cycleTransportMode();
                         }
+                    } else if (_debugViewActive) {
+                        if (ty >= 47 && ty <= 65) {
+                            if (tx >= 4 && tx <= 156) {
+                                _debugFilter = (DebugFilter)(((int)_debugFilter + 1) % 5);
+                                _debugScrollOffset = 0;
+                            } else if (tx >= 160 && tx <= 232) {
+                                DebugLog::clear();
+                                _debugScrollOffset = 0;
+                                showToast("Log RF limpiado");
+                            } else if (tx >= 236 && tx <= 316) {
+                                saveDebugLogToSd();
+                            }
+                        } else if (ty > 205) {
+                            if (tx < 106) {
+                                _debugPaused = !_debugPaused;
+                            } else if (tx < 213) {
+                                _debugFilter = (DebugFilter)(((int)_debugFilter + 1) % 5);
+                                _debugScrollOffset = 0;
+                            } else {
+                                _debugViewActive = false;
+                                _currentView = ActiveView::MENU_SCREEN;
+                            }
+                        } else if (ty >= 66 && ty <= 204) {
+                            if (ty < 135) {
+                                size_t total = DebugLog::getFilteredCount(_debugFilter);
+                                if (total > 0 && _debugScrollOffset + 1 < (int)total) _debugScrollOffset++;
+                            } else {
+                                if (_debugScrollOffset > 0) _debugScrollOffset--;
+                            }
+                        }
+                        _needsFullRedraw = true;
                     } else if (_sosConfirmModal) {
                         if (ty >= 122 && ty <= 164) {
                             if (tx >= 20 && tx <= 152) _sosConfirmModal = false;
@@ -666,7 +819,8 @@ void UIManager::pollTouch() {
                                 if (_mapZoom > 10) _mapZoom--;
                             } else if (_currentView == ActiveView::SETTINGS) {
                                 if (_editingSetting) _editingSetting = false;
-                                else cycleSettingValue(1);
+                                else if (_editingSelector) cycleSettingValue(-1);
+                                else startEditingOrActionSetting();
                             }
                         } else if (tx < 213) {
                             if (_currentView == ActiveView::MAIN_TRACKER && !_stationActionModal) {
@@ -679,7 +833,7 @@ void UIManager::pollTouch() {
                                     if (_audio) _audio->play(TonePattern::TX_CLICK);
                                     showToast("Baliza TX enviada");
                                 } else {
-                                    showToast("Sin ubicacion valida");
+                                    showToast(getBeaconFailReason(_state));
                                 }
                             } else if (_currentView == ActiveView::CHAT_INBOX) {
                                 char peer[12], prev[44];
@@ -696,8 +850,9 @@ void UIManager::pollTouch() {
                                 else sendCurrentMessage();
                             } else if (_currentView == ActiveView::TACTICAL_MAP) {
                                 if (_mapZoom < 16) _mapZoom++;
-                            } else if (_currentView == ActiveView::SETTINGS && _editingSetting) {
-                                commitEditingSetting();
+                            } else if (_currentView == ActiveView::SETTINGS) {
+                                if (_editingSetting) commitEditingSetting();
+                                else if (_editingSelector) confirmEditingSelector();
                             }
                         } else {
                             if (_stationActionModal) {
@@ -714,6 +869,7 @@ void UIManager::pollTouch() {
                                 else _currentView = ActiveView::MENU_SCREEN;
                             } else if (_currentView == ActiveView::SETTINGS) {
                                 if (_editingSetting) _editingSetting = false;
+                                else if (_editingSelector) cycleSettingValue(1);
                                 else _currentView = ActiveView::MENU_SCREEN;
                             } else {
                                 _currentView = ActiveView::MAIN_TRACKER;
@@ -725,9 +881,9 @@ void UIManager::pollTouch() {
                         if (_store->getStation(_homeRxIdx, sel)) {
                             openStationModal(sel);
                         }
-                    } else if (_currentView == ActiveView::MENU_SCREEN && ty >= 28 && ty <= 194) {
-                        int row = (ty - 28) / 33;
-                        if (row >= 0 && row < 5) {
+                    } else if (_currentView == ActiveView::MENU_SCREEN && ty >= 26 && ty <= 200) {
+                        int row = (ty - 26) / 29;
+                        if (row >= 0 && row < 6) {
                             _menuRow = row;
                             if (row == 0) { _currentView = ActiveView::STATION_LIST; _stationActionModal = false; }
                             else if (row == 1) { openChatInbox(); }
@@ -738,14 +894,20 @@ void UIManager::pollTouch() {
                                     if (_audio) _audio->play(TonePattern::TX_CLICK);
                                     showToast("Baliza TX enviada");
                                 } else {
-                                    showToast("Sin ubicacion valida");
+                                    showToast(getBeaconFailReason(_state));
                                 }
                             }
-                            else if (row == 3) { _currentView = ActiveView::SETTINGS; _settingsRow = 0; _editingSetting = false; }
+                            else if (row == 3) {
+                                _currentView = ActiveView::SETTINGS;
+                                _settingsRow = 0;
+                                _editingSetting = false;
+                                _editingSelector = false;
+                            }
                             else if (row == 4) {
                                 if (_state->sosActive) deactivateSosMode();
                                 else { _sosConfirmModal = true; _sosConfirmOption = 0; }
                             }
+                            else if (row == 5) { openDebugView(); }
                             _needsFullRedraw = true;
                         }
                     } else if (_currentView == ActiveView::STATION_LIST && ty >= 40 && ty <= 200) {

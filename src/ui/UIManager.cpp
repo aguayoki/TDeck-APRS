@@ -68,7 +68,10 @@ bool UIManager::begin(SemaphoreHandle_t spiMutex, SystemState* state,
     }
 
     _state->deviceLocked = false;
+    _pendingDisplayOn = false;
+    _debugViewActive = false;
     _lastActivityMs = millis();
+    DebugLog::log(DebugCat::SYS, false, "UI lista (PSRAM OK)");
     return true;
 }
 
@@ -218,6 +221,7 @@ void UIManager::activateSosMode() {
     wakeScreen();
     if (_audio) _audio->play(TonePattern::SOS_ALARM);
     _transport->sendPositionBeacon(true, nullptr);
+    _debugViewActive = false;
     _currentView = ActiveView::MAIN_TRACKER;
     showToast("EMERGENCIA SOS ACTIVADA");
 }
@@ -232,7 +236,7 @@ void UIManager::deactivateSosMode() {
 }
 
 void UIManager::applyBacklight() {
-    if (_screenAsleep) {
+    if (_screenAsleep || _pendingDisplayOn) {
         ledcWrite(0, 0);
     } else {
         uint8_t duty = map(constrain(_state->screenBrightness, 10, 100), 0, 100, 0, 255);
@@ -243,6 +247,7 @@ void UIManager::applyBacklight() {
 void UIManager::sleepScreenNow() {
     if (_screenAsleep) return;
     _screenAsleep = true;
+    _pendingDisplayOn = false;
     applyBacklight();
     if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
         _tft.writecommand(0x28);
@@ -252,13 +257,16 @@ void UIManager::sleepScreenNow() {
 
 void UIManager::wakeScreen() {
     _lastActivityMs = millis();
-    if (_screenAsleep) {
+    if (_screenAsleep || _pendingDisplayOn) {
         _screenAsleep = false;
-        if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+        _pendingDisplayOn = true;
+        if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(400)) == pdTRUE) {
             _tft.writecommand(0x29);
+            delay(5);
             xSemaphoreGive(_spiMutex);
+            _pendingDisplayOn = false;
+            applyBacklight();
         }
-        applyBacklight();
         _needsFullRedraw = true;
     }
 }
@@ -315,6 +323,39 @@ void UIManager::cycleOperatingMode(int delta) {
     showToast(msg);
 }
 
+void UIManager::applyTransportMode(TransportMode mode) {
+    _state->transportMode = mode;
+
+    if (mode == TransportMode::LORA_ONLY) {
+        if (!_state->loraEnabled) _transport->setLoraPower(true);
+        if (_state->wifiEnabled) _transport->setWifiPower(false);
+        showToast("SOLO RF (WiFi OFF)");
+    } else if (mode == TransportMode::AUTO_HYBRID) {
+        if (!_state->loraEnabled) _transport->setLoraPower(true);
+        if (!_state->wifiEnabled) _transport->setWifiPower(true);
+        showToast("HIBRIDO (IS + fb RF)");
+    } else {
+        if (!_state->wifiEnabled) _transport->setWifiPower(true);
+        showToast(_state->loraEnabled ? "APRS-IS (LoRa RX ON)" : "APRS-IS (LoRa SLEEP)");
+    }
+
+    _config->save(*_state);
+    _needsFullRedraw = true;
+}
+
+void UIManager::cycleTransportMode() {
+    TransportMode next = TransportMode::LORA_ONLY;
+    if (_state->transportMode == TransportMode::LORA_ONLY) {
+        next = TransportMode::AUTO_HYBRID;
+    } else if (_state->transportMode == TransportMode::AUTO_HYBRID) {
+        next = TransportMode::WIFI_IS;
+    } else {
+        next = TransportMode::LORA_ONLY;
+    }
+    if (_audio) _audio->play(TonePattern::TX_CLICK);
+    applyTransportMode(next);
+}
+
 void UIManager::update() {
     pollKeyboard();
     pollTrackball();
@@ -322,7 +363,7 @@ void UIManager::update() {
 
     if (_state->hasNewIncomingMsg) {
         _state->hasNewIncomingMsg = false;
-        if (_currentView == ActiveView::MESSAGING) {
+        if (!_debugViewActive && _currentView == ActiveView::MESSAGING) {
             uint16_t cleared = _store->markPeerRead(_chatPeer);
             if (_state->unreadMessages >= cleared) _state->unreadMessages -= cleared;
             else _state->unreadMessages = 0;
@@ -333,12 +374,25 @@ void UIManager::update() {
     if (_state->mapTileUpdated) {
         _state->mapTileUpdated = false;
         clearTileAndMissingCache();
-        if (_currentView == ActiveView::TACTICAL_MAP) {
+        if (!_debugViewActive && _currentView == ActiveView::TACTICAL_MAP) {
             _needsFullRedraw = true;
         }
     }
 
-    _state->mapViewActive = (_currentView == ActiveView::TACTICAL_MAP);
+    _state->mapViewActive = (!_debugViewActive && _currentView == ActiveView::TACTICAL_MAP);
+
+    if (_pendingDisplayOn) {
+        if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+            _tft.writecommand(0x29);
+            delay(5);
+            xSemaphoreGive(_spiMutex);
+            _pendingDisplayOn = false;
+            applyBacklight();
+            _needsFullRedraw = true;
+        } else {
+            return;
+        }
+    }
 
     uint32_t now = millis();
 
@@ -351,6 +405,15 @@ void UIManager::update() {
 
     if (_screenAsleep) return;
 
+    if (_debugViewActive && !_debugPaused) {
+        uint32_t ver = DebugLog::getVersion();
+        if (ver != _lastDebugVersion) {
+            _lastDebugVersion = ver;
+            _needsFullRedraw = true;
+        }
+    }
+
+    if (_debugViewActive && _needsFullRedraw && (now - _lastRenderMs < 120)) return;
     if (!_needsFullRedraw && (now - _lastRenderMs < 1000)) return;
     _lastRenderMs = now;
 
@@ -365,14 +428,18 @@ void UIManager::update() {
 
     drawTopBar(_canvas);
 
-    switch (_currentView) {
-        case ActiveView::MAIN_TRACKER: drawMainTrackerView(_canvas); break;
-        case ActiveView::MENU_SCREEN:  drawMenuView(_canvas); break;
-        case ActiveView::STATION_LIST: drawStationListView(_canvas); break;
-        case ActiveView::CHAT_INBOX:   drawChatInboxView(_canvas); break;
-        case ActiveView::MESSAGING:    drawMessagingView(_canvas); break;
-        case ActiveView::TACTICAL_MAP: drawTacticalMapView(_canvas); break;
-        case ActiveView::SETTINGS:     drawSettingsView(_canvas); break;
+    if (_debugViewActive) {
+        drawDebugView(_canvas);
+    } else {
+        switch (_currentView) {
+            case ActiveView::MAIN_TRACKER: drawMainTrackerView(_canvas); break;
+            case ActiveView::MENU_SCREEN:  drawMenuView(_canvas); break;
+            case ActiveView::STATION_LIST: drawStationListView(_canvas); break;
+            case ActiveView::CHAT_INBOX:   drawChatInboxView(_canvas); break;
+            case ActiveView::MESSAGING:    drawMessagingView(_canvas); break;
+            case ActiveView::TACTICAL_MAP: drawTacticalMapView(_canvas); break;
+            case ActiveView::SETTINGS:     drawSettingsView(_canvas); break;
+        }
     }
 
     if (now < _toastUntilMs && _statusToast[0] != '\0') {
@@ -439,6 +506,7 @@ void UIManager::drawAprsSymbol(TFT_eSPI& gfx, int x, int y, char sym) {
 void UIManager::drawTopBar(TFT_eSprite& gfx) {
     gfx.setTextSize(1);
 
+    // 1. Indicativo + simbolo + indicador MSG + candado
     gfx.setTextDatum(TL_DATUM);
     bool unconf = _config->isUnconfiguredCallsign(*_state);
     gfx.setTextColor((_state->sosActive || unconf) ? TFT_RED : TFT_WHITE, TFT_BLACK);
@@ -450,14 +518,14 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
     drawAprsSymbol(gfx, symX, 5, _state->activeSymbol);
 
     int msgX = symX + 18;
-    int msgW = 24;
+    int msgW = (_state->unreadMessages > 0) ? 28 : 24;
     if (_state->unreadMessages > 0) {
-        msgW = 28;
         gfx.fillRoundRect(msgX, 5, msgW, 14, 2, TFT_RED);
         gfx.setTextDatum(MC_DATUM);
         gfx.setTextColor(TFT_WHITE, TFT_RED);
         char mBuf[8];
-        snprintf(mBuf, sizeof(mBuf), "M:%u", _state->unreadMessages);
+        uint16_t showUnread = (_state->unreadMessages > 99) ? 99 : _state->unreadMessages;
+        snprintf(mBuf, sizeof(mBuf), "M:%u", showUnread);
         gfx.drawString(mBuf, msgX + (msgW / 2), 12);
     } else {
         gfx.drawRoundRect(msgX, 5, msgW, 14, 2, TFT_DARKGREY);
@@ -473,48 +541,96 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
         gfx.fillRect(lockX + 4, 12, 2, 3, TFT_BLACK);
     }
 
+    // 2. Reloj local (tocar para registrar hora QSO) — centrado en x=154 (133..175)
     gfx.setTextDatum(MC_DATUM);
     if (_state->qsoActive) {
-        gfx.drawRoundRect(138, 4, 44, 15, 3, TFT_CYAN);
+        gfx.drawRoundRect(133, 4, 42, 15, 3, TFT_CYAN);
     }
     gfx.setTextColor(_state->qsoActive ? TFT_CYAN : TFT_YELLOW, TFT_BLACK);
-    gfx.drawString(_state->localTimeStr, 160, 12);
+    gfx.drawString(_state->localTimeStr, 154, 12);
     gfx.setTextDatum(TL_DATUM);
 
-    int wx = 247;
-    int satDigits = (_state->satellites >= 10) ? 2 : 1;
-    int satTextW = satDigits * 6;
-    int satTextX = wx - 4 - satTextW;
-    int satDotX = satTextX - 5;
-
+    // 3. Estado GPS (punto + satelites) — x=183..204
     bool nmeaActive = (millis() - _state->lastNmeaMs) < 2500 && _state->nmeaSentences > 0;
     uint16_t posDotCol = _state->gpsValid ? TFT_GREEN :
                          (_state->hasValidPosition ? TFT_CYAN :
                          (nmeaActive ? TFT_YELLOW : TFT_RED));
-    gfx.fillCircle(satDotX, 12, 3, posDotCol);
+    gfx.fillCircle(186, 12, 3, posDotCol);
     gfx.setTextColor(TFT_WHITE, TFT_BLACK);
-    gfx.setCursor(satTextX, 8);
+    gfx.setCursor(192, 8);
     gfx.printf("%d", _state->satellites);
 
-    if (!_state->wifiEnabled) {
-        gfx.setTextColor(TFT_DARKGREY, TFT_BLACK);
-        gfx.setCursor(wx, 8);
-        gfx.print("W:OFF");
-    } else if (!_state->wifiConnected) {
-        gfx.setTextColor(TFT_YELLOW, TFT_BLACK);
-        gfx.setCursor(wx + 6, 8);
-        gfx.print("W..");
-    } else {
-        int bars = (_state->wifiRssi > -60) ? 3 : (_state->wifiRssi > -75) ? 2 : 1;
-        for (int b = 0; b < 3; b++) {
-            int bh = 4 + b * 3;
-            gfx.fillRect(wx + 3 + b * 4, 16 - bh, 3, bh, (b < bars) ? TFT_CYAN : TFT_DARKGREY);
+    // 4. Capsula tactil de Modo de Transporte (x=220..276, w=56, h=16)
+    const int px = 220, py = 4, pw = 56, ph = 16;
+    int bars = (_state->wifiRssi > -60) ? 3 : (_state->wifiRssi > -75) ? 2 : 1;
+
+    if (_state->transportMode == TransportMode::LORA_ONLY) {
+        uint16_t bgCol = _state->loraEnabled ? 0x02A0 : 0x8200;
+        uint16_t bdCol = _state->loraEnabled ? TFT_GREEN : TFT_ORANGE;
+        uint16_t dtCol = _state->loraEnabled ? TFT_GREEN : TFT_RED;
+        gfx.fillRoundRect(px, py, pw, ph, 3, bgCol);
+        gfx.drawRoundRect(px, py, pw, ph, 3, bdCol);
+        gfx.fillCircle(px + 9, py + 8, 2, dtCol);
+        gfx.setTextColor(TFT_WHITE, bgCol);
+        gfx.setCursor(px + 16, py + 4);
+        gfx.print(_state->loraEnabled ? "RF ON" : "RF SL");
+    } else if (_state->transportMode == TransportMode::WIFI_IS) {
+        if (!_state->wifiEnabled) {
+            gfx.fillRoundRect(px, py, pw, ph, 3, 0x4000);
+            gfx.drawRoundRect(px, py, pw, ph, 3, TFT_RED);
+            gfx.setTextDatum(MC_DATUM);
+            gfx.setTextColor(TFT_WHITE, 0x4000);
+            gfx.drawString("IS OFF", px + pw / 2, py + ph / 2);
+            gfx.setTextDatum(TL_DATUM);
+        } else if (!_state->wifiConnected) {
+            gfx.fillRoundRect(px, py, pw, ph, 3, 0x2104);
+            gfx.drawRoundRect(px, py, pw, ph, 3, TFT_YELLOW);
+            gfx.setTextDatum(MC_DATUM);
+            gfx.setTextColor(TFT_YELLOW, 0x2104);
+            gfx.drawString("IS...", px + pw / 2, py + ph / 2);
+            gfx.setTextDatum(TL_DATUM);
+        } else {
+            uint16_t bgCol = _state->aprsIsConnected ? 0x0013 : 0x2104;
+            uint16_t bdCol = _state->aprsIsConnected ? TFT_CYAN : TFT_YELLOW;
+            uint16_t barCol = _state->aprsIsConnected ? TFT_CYAN : TFT_YELLOW;
+            gfx.fillRoundRect(px, py, pw, ph, 3, bgCol);
+            gfx.drawRoundRect(px, py, pw, ph, 3, bdCol);
+            gfx.setTextColor(_state->aprsIsConnected ? TFT_WHITE : TFT_YELLOW, bgCol);
+            gfx.setCursor(px + 9, py + 4);
+            gfx.print("IS");
+            for (int b = 0; b < 3; b++) {
+                int bh = 4 + b * 3;
+                gfx.fillRect(px + 36 + b * 4, py + 12 - bh, 3, bh, (b < bars) ? barCol : TFT_DARKGREY);
+            }
         }
-        gfx.setTextColor(_state->aprsIsConnected ? TFT_CYAN : TFT_LIGHTGREY, TFT_BLACK);
-        gfx.setCursor(wx + 16, 8);
-        gfx.print(_state->aprsIsConnected ? "IS" : "W");
+    } else {
+        // HYBRID (enrutamiento asimetrico: IS + respaldo RF)
+        if (_state->wifiConnected) {
+            uint16_t bgCol = _state->aprsIsConnected ? 0x02F3 : 0x02A0;
+            uint16_t bdCol = _state->aprsIsConnected ? TFT_CYAN : TFT_YELLOW;
+            uint16_t barCol = _state->aprsIsConnected ? TFT_CYAN : TFT_YELLOW;
+            gfx.fillRoundRect(px, py, pw, ph, 3, bgCol);
+            gfx.drawRoundRect(px, py, pw, ph, 3, bdCol);
+            gfx.setTextColor(TFT_WHITE, bgCol);
+            gfx.setCursor(px + 7, py + 4);
+            gfx.print("HYB");
+            for (int b = 0; b < 3; b++) {
+                int bh = 4 + b * 3;
+                gfx.fillRect(px + 36 + b * 4, py + 12 - bh, 3, bh, (b < bars) ? barCol : TFT_DARKGREY);
+            }
+        } else {
+            uint16_t bgCol = _state->loraEnabled ? 0x02A0 : 0x8200;
+            uint16_t bdCol = _state->loraEnabled ? TFT_GREEN : TFT_ORANGE;
+            gfx.fillRoundRect(px, py, pw, ph, 3, bgCol);
+            gfx.drawRoundRect(px, py, pw, ph, 3, bdCol);
+            gfx.setTextDatum(MC_DATUM);
+            gfx.setTextColor(TFT_WHITE, bgCol);
+            gfx.drawString(_state->loraEnabled ? "HYB RF" : "HYB!", px + pw / 2, py + ph / 2);
+            gfx.setTextDatum(TL_DATUM);
+        }
     }
 
+    // 5. Bateria — x=281..317
     int bx = 281, by = 5, bw = 34, bh = 14;
     gfx.drawRect(bx, by, bw, bh, TFT_WHITE);
     gfx.fillRect(bx + bw, by + 4, 2, 6, TFT_WHITE);
@@ -590,7 +706,7 @@ void UIManager::drawSosConfirmModal(TFT_eSprite& gfx) {
     gfx.setTextSize(1);
     gfx.setTextColor(TFT_WHITE, 0x2000);
     gfx.drawString("Transmitira baliza EMERGENCY cada 60s", 160, 95);
-    gfx.drawString("por LoRa UHF y APRS-IS.", 160, 108);
+    gfx.drawString("por LoRa UHF (WIDE1-1,WIDE2-1) y APRS-IS.", 160, 108);
 
     uint16_t c0 = (_sosConfirmOption == 0) ? 0x5AEB : TFT_DARKGREY;
     uint16_t c1 = (_sosConfirmOption == 1) ? TFT_RED : TFT_MAROON;

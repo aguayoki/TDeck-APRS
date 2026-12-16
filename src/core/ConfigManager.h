@@ -7,7 +7,7 @@ class ConfigManager {
 public:
     static constexpr uint8_t kLoRaFreqCount   = 4;
     static constexpr uint8_t kLoRaPowerCount  = 4;
-    static constexpr uint8_t kAprsPathCount   = 4;
+    static constexpr uint8_t kAprsPathCount   = 2;
     static constexpr uint8_t kAprsServerCount = 4;
 
     void load(SystemState& state);
