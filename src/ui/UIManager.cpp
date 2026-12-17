@@ -541,27 +541,34 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
         gfx.fillRect(lockX + 4, 12, 2, 3, TFT_BLACK);
     }
 
-    // 2. Reloj local (tocar para registrar hora QSO) — centrado en x=154 (133..175)
+    // 2. Reloj local (tocar para registrar hora QSO) — centrado real en x=160 (139..181)
     gfx.setTextDatum(MC_DATUM);
     if (_state->qsoActive) {
-        gfx.drawRoundRect(133, 4, 42, 15, 3, TFT_CYAN);
+        gfx.drawRoundRect(139, 4, 42, 15, 3, TFT_CYAN);
     }
     gfx.setTextColor(_state->qsoActive ? TFT_CYAN : TFT_YELLOW, TFT_BLACK);
-    gfx.drawString(_state->localTimeStr, 154, 12);
+    gfx.drawString(_state->localTimeStr, 160, 12);
     gfx.setTextDatum(TL_DATUM);
 
-    // 3. Estado GPS (punto + satelites) — x=183..204
+    // 3. GPS (punto + satelites) anclado junto a la capsula de transporte (px=220)
+    const int px = 220, py = 4, pw = 56, ph = 16;
+
+    char satStr[6];
+    snprintf(satStr, sizeof(satStr), "%d", _state->satellites);
+    int satTextW = (int)strlen(satStr) * 6;
+    int satTextX = px - 3 - satTextW; // ~4 px visuales hasta el borde de la capsula
+    int satDotX = satTextX - 6;
+
     bool nmeaActive = (millis() - _state->lastNmeaMs) < 2500 && _state->nmeaSentences > 0;
     uint16_t posDotCol = _state->gpsValid ? TFT_GREEN :
                          (_state->hasValidPosition ? TFT_CYAN :
                          (nmeaActive ? TFT_YELLOW : TFT_RED));
-    gfx.fillCircle(186, 12, 3, posDotCol);
+    gfx.fillCircle(satDotX, 12, 3, posDotCol);
     gfx.setTextColor(TFT_WHITE, TFT_BLACK);
-    gfx.setCursor(192, 8);
-    gfx.printf("%d", _state->satellites);
+    gfx.setCursor(satTextX, 8);
+    gfx.print(satStr);
 
     // 4. Capsula tactil de Modo de Transporte (x=220..276, w=56, h=16)
-    const int px = 220, py = 4, pw = 56, ph = 16;
     int bars = (_state->wifiRssi > -60) ? 3 : (_state->wifiRssi > -75) ? 2 : 1;
 
     if (_state->transportMode == TransportMode::LORA_ONLY) {

@@ -704,7 +704,7 @@ void UIManager::pollTouch() {
                             _editingSetting = false;
                             _editingSelector = false;
                             openChatInbox();
-                        } else if (tx >= 128 && tx <= 180) {
+                        } else if (tx >= 134 && tx <= 186) {
                             recordQsoStartTime();
                         } else if (tx >= 218 && tx <= 278 && !_editingSetting && !_editingSelector) {
                             cycleTransportMode();
