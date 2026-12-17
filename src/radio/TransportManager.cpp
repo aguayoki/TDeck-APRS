@@ -16,6 +16,30 @@ struct RfHeardPeer {
     uint32_t lastSeenMs;
 };
 
+struct ParsedWxDetails {
+    bool hasAny = false;
+    bool hasTemp = false;
+    float tempC = 0.0f;
+    bool hasHumidity = false;
+    uint8_t humidityPct = 0;
+    bool hasPressure = false;
+    float pressureHpa = 0.0f;
+    bool hasWind = false;
+    float windKmh = 0.0f;
+    bool hasGust = false;
+    float gustKmh = 0.0f;
+    bool hasWindDir = false;
+    int windDirDeg = 0;
+    bool hasRain1h = false;
+    float rain1hMm = 0.0f;
+    bool hasRain24h = false;
+    float rain24hMm = 0.0f;
+    bool hasRainMid = false;
+    float rainMidMm = 0.0f;
+    bool hasSnow24h = false;
+    float snow24hCm = 0.0f;
+};
+
 static constexpr size_t kRfHeardMax = 24;
 static constexpr uint32_t kRfHeardWindowMs = 3600000UL; // 60 min
 static portMUX_TYPE s_rfHeardMux = portMUX_INITIALIZER_UNLOCKED;
@@ -92,6 +116,529 @@ static const char* resolveRfPath(ConfigManager* config, const SystemState* state
         if (p && p[0] != '\0') return p;
     }
     return DEFAULT_APRS_PATH;
+}
+
+static const char* degToCardinalEs(int deg) {
+    static const char* dirs[8] = {"N", "NE", "E", "SE", "S", "SO", "O", "NO"};
+    int norm = ((deg % 360) + 360) % 360;
+    int idx = ((norm + 22) / 45) & 7;
+    return dirs[idx];
+}
+
+static bool readFixedDigits(const char* s, size_t count, int& out) {
+    int val = 0;
+    for (size_t i = 0; i < count; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (!isdigit(ch)) return false;
+        val = val * 10 + (ch - '0');
+    }
+    out = val;
+    return true;
+}
+
+static bool isFixedDotsOrSpaces(const char* s, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        if (s[i] != '.' && s[i] != ' ' && s[i] != '_') return false;
+    }
+    return true;
+}
+
+static void appendToken(char* out, size_t outSize, const char* token) {
+    if (!out || outSize == 0 || !token || token[0] == '\0') return;
+    size_t curLen = strlen(out);
+    if (curLen + 1 >= outSize) return;
+    if (curLen > 0) {
+        size_t avail = outSize - curLen - 1;
+        if (avail < 2) return;
+        out[curLen++] = ' ';
+        out[curLen] = '\0';
+    }
+    size_t avail = outSize - curLen - 1;
+    strncat(out, token, avail);
+}
+
+static void normalizeSpacesAndPrintable(const String& in, char* out, size_t outSize) {
+    if (!out || outSize == 0) return;
+    size_t o = 0;
+    bool pendingSpace = false;
+
+    for (size_t i = 0; i < (size_t)in.length() && o + 1 < outSize; i++) {
+        unsigned char ch = (unsigned char)in.charAt((unsigned int)i);
+        if (ch <= 32 || ch > 126) {
+            if (o > 0) pendingSpace = true;
+            continue;
+        }
+        if (pendingSpace) {
+            if (o + 2 >= outSize) break;
+            out[o++] = ' ';
+            pendingSpace = false;
+        }
+        out[o++] = (char)ch;
+    }
+    out[o] = '\0';
+}
+
+static void stripDaoAndTelemetry(String& text, bool& hadTelemetry) {
+    // 1. Elimina extensiones DAO WGS84 (!wXX! en Base-91 o !Wdd! en digitos)
+    for (int i = 0; i + 4 < (int)text.length(); ) {
+        if (text.charAt(i) == '!' && text.charAt(i + 4) == '!') {
+            char datum = text.charAt(i + 1);
+            char b1 = text.charAt(i + 2);
+            char b2 = text.charAt(i + 3);
+            bool daoB91 = (datum == 'w' && b1 >= 33 && b1 <= 123 && b2 >= 33 && b2 <= 123);
+            bool daoDig = (datum == 'W' && isdigit((unsigned char)b1) && isdigit((unsigned char)b2));
+            if (daoB91 || daoDig) {
+                text.remove(i, 5);
+                text = text.substring(0, i) + " " + text.substring(i);
+                i++;
+                continue;
+            }
+        }
+        i++;
+    }
+
+    // 2. Elimina telemetria Base-91 (|...| cerrado o bloque |... truncado al final)
+    int searchFrom = 0;
+    while (searchFrom < (int)text.length()) {
+        int bar = text.indexOf('|', searchFrom);
+        if (bar < 0) break;
+
+        int closeBar = text.indexOf('|', bar + 1);
+        if (closeBar > bar) {
+            int innerLen = closeBar - bar - 1;
+            bool validB91 = (innerLen >= 4 && innerLen <= 14);
+            for (int k = bar + 1; validB91 && k < closeBar; k++) {
+                uint8_t ch = (uint8_t)text.charAt(k);
+                if (ch < 33 || ch > 123) validB91 = false;
+            }
+            if (validB91) {
+                hadTelemetry = true;
+                text = text.substring(0, bar) + " " + text.substring(closeBar + 1);
+                searchFrom = bar + 1;
+                continue;
+            }
+            searchFrom = closeBar;
+            continue;
+        }
+
+        // Bloque sin '|' de cierre al final de la trama (ej. |'Q$zz)
+        int tailLen = (int)text.length() - bar - 1;
+        bool validTail = (tailLen >= 4 && tailLen <= 14);
+        for (int k = bar + 1; validTail && k < (int)text.length(); k++) {
+            uint8_t ch = (uint8_t)text.charAt(k);
+            if (ch < 33 || ch > 123) validTail = false;
+        }
+        if (validTail) {
+            hadTelemetry = true;
+            text = text.substring(0, bar);
+        }
+        break;
+    }
+}
+
+static void extractAndRemoveAltitude(String& text, bool& hasAlt, int& altM) {
+    int pos = text.indexOf("/A=");
+    if (pos < 0 || pos + 9 > (int)text.length()) return;
+
+    const char* num = text.c_str() + pos + 3;
+    int altFt = 0;
+    bool ok = false;
+    if (num[0] == '-') {
+        int mag = 0;
+        if (readFixedDigits(num + 1, 5, mag)) {
+            altFt = -mag;
+            ok = true;
+        }
+    } else {
+        ok = readFixedDigits(num, 6, altFt);
+    }
+
+    if (ok && altFt >= -1500 && altFt <= 150000) {
+        if (!hasAlt) {
+            hasAlt = true;
+            altM = (int)round(altFt * 0.3048f);
+        }
+        text = text.substring(0, pos) + " " + text.substring(pos + 9);
+    }
+}
+
+static void parseLeadingCourseSpeed(String& text, bool& hasCourse, int& courseDeg,
+                                    bool& hasSpeed, float& speedKmh) {
+    text.trim();
+    if (text.length() < 7 || text.charAt(3) != '/') return;
+
+    const char* p = text.c_str();
+    int ccc = 0;
+    int sss = 0;
+    if (!readFixedDigits(p, 3, ccc) || !readFixedDigits(p + 4, 3, sss)) return;
+    if (ccc < 0 || ccc > 360 || sss < 0 || sss > 999) return;
+
+    if (text.length() > 7) {
+        char next = text.charAt(7);
+        if (next != ' ' && next != '/' && next != '!' && next != '|') return;
+    }
+
+    text = text.substring(7);
+    if (sss > 0) {
+        hasSpeed = true;
+        speedKmh = sss * 1.852f; // En reportes no-WX la velocidad viene en nudos
+        if (ccc >= 1 && ccc <= 360) {
+            hasCourse = true;
+            courseDeg = ccc % 360;
+        }
+    }
+}
+
+static void parseLeadingPhgRng(String& text, char* outBadge, size_t outSize) {
+    if (!outBadge || outSize == 0) return;
+    outBadge[0] = '\0';
+    text.trim();
+    if (text.length() < 7) return;
+
+    if (text.length() > 7) {
+        char next = text.charAt(7);
+        if (next != ' ' && next != '/' && next != '!' && next != '|') return;
+    }
+
+    const char* p = text.c_str();
+    if (strncmp(p, "PHG", 3) == 0) {
+        int val = 0;
+        if (readFixedDigits(p + 3, 4, val)) {
+            static const uint8_t kPhgWatts[10] = {0, 1, 4, 9, 16, 25, 36, 49, 64, 81};
+            int pIdx = val / 1000;
+            int gIdx = (val / 10) % 10;
+            if (pIdx >= 1 && pIdx <= 9) {
+                snprintf(outBadge, outSize, "%uW/%ddB", (unsigned)kPhgWatts[pIdx], gIdx);
+            }
+            text = text.substring(7);
+        }
+    } else if (strncmp(p, "RNG", 3) == 0) {
+        int miles = 0;
+        if (readFixedDigits(p + 3, 4, miles)) {
+            int km = (int)round(miles * 1.60934f);
+            if (km > 0) {
+                snprintf(outBadge, outSize, "R:%dkm", km);
+            }
+            text = text.substring(7);
+        }
+    }
+}
+
+static void parseWeatherDetails(const char* infoStr, bool allowLeadingWind,
+                                ParsedWxDetails& d, size_t& outConsumed) {
+    outConsumed = 0;
+    if (!infoStr) return;
+
+    size_t len = strlen(infoStr);
+    size_t i = 0;
+    while (i < len && infoStr[i] == ' ') i++;
+
+    bool sawSlashWind = false;
+    bool expectWindS = false;
+    bool sawTemp = false;
+    bool sawGust = false;
+    bool sawRain = false;
+    bool sawHum = false;
+    bool sawBaro = false;
+
+    // Prefijo opcional ccc/sss (direccion en grados / velocidad en mph en reportes WX)
+    if (allowLeadingWind && i + 7 <= len && infoStr[i + 3] == '/') {
+        const char* wp = infoStr + i;
+        bool dirDigits = false;
+        bool spdDigits = false;
+        int ccc = 0;
+        int sss = 0;
+
+        bool dirOk = (dirDigits = readFixedDigits(wp, 3, ccc)) || isFixedDotsOrSpaces(wp, 3);
+        bool spdOk = (spdDigits = readFixedDigits(wp + 4, 3, sss)) || isFixedDotsOrSpaces(wp + 4, 3);
+        if (dirOk && spdOk) {
+            if (dirDigits && ccc >= 1 && ccc <= 360) {
+                d.windDirDeg = ccc % 360;
+                d.hasWindDir = true;
+            }
+            if (spdDigits && sss >= 0 && sss <= 250) {
+                d.windKmh = sss * 1.60934f;
+                d.hasWind = true;
+                d.hasAny = true;
+            }
+            sawSlashWind = true;
+            i += 7;
+        }
+    }
+
+    // Parseo secuencial estricto de etiquetas WX APRS (sin strstr libre sobre comentarios)
+    while (i < len) {
+        char tag = infoStr[i];
+
+        if (tag == 'c' && i + 4 <= len) {
+            int val = 0;
+            if (isFixedDotsOrSpaces(infoStr + i + 1, 3)) {
+                i += 4;
+                expectWindS = true;
+                continue;
+            }
+            if (readFixedDigits(infoStr + i + 1, 3, val)) {
+                if (val >= 1 && val <= 360) {
+                    d.windDirDeg = val % 360;
+                    d.hasWindDir = true;
+                }
+                i += 4;
+                expectWindS = true;
+                continue;
+            }
+            break;
+        }
+
+        if (tag == 's' && i + 4 <= len) {
+            bool isWindSpeed = expectWindS ||
+                               (!sawSlashWind && !sawTemp && !sawGust && !sawRain &&
+                                !sawHum && !sawBaro && !d.hasWind);
+            expectWindS = false;
+            int val = 0;
+            if (isFixedDotsOrSpaces(infoStr + i + 1, 3)) {
+                i += 4;
+                continue;
+            }
+            if (readFixedDigits(infoStr + i + 1, 3, val)) {
+                if (isWindSpeed) {
+                    if (val >= 0 && val <= 250) {
+                        d.windKmh = val * 1.60934f;
+                        d.hasWind = true;
+                        d.hasAny = true;
+                    }
+                } else {
+                    if (val >= 0 && val <= 999) {
+                        d.snow24hCm = val * 2.54f; // En reportes de posicion, sNNN es nieve 24h (pulg.)
+                        d.hasSnow24h = true;
+                        d.hasAny = true;
+                    }
+                }
+                i += 4;
+                continue;
+            }
+            break;
+        }
+
+        expectWindS = false;
+
+        if (tag == 'g' && i + 4 <= len) {
+            int val = 0;
+            if (isFixedDotsOrSpaces(infoStr + i + 1, 3)) {
+                i += 4;
+                sawGust = true;
+                continue;
+            }
+            if (readFixedDigits(infoStr + i + 1, 3, val)) {
+                if (val >= 0 && val <= 250) {
+                    d.gustKmh = val * 1.60934f;
+                    d.hasGust = true;
+                    d.hasAny = true;
+                }
+                i += 4;
+                sawGust = true;
+                continue;
+            }
+            break;
+        }
+
+        if (tag == 't' && i + 4 <= len) {
+            int tempF = 0;
+            bool ok = false;
+            if (isFixedDotsOrSpaces(infoStr + i + 1, 3)) {
+                i += 4;
+                sawTemp = true;
+                continue;
+            }
+            if (infoStr[i + 1] == '-') {
+                int mag = 0;
+                if (readFixedDigits(infoStr + i + 2, 2, mag)) {
+                    tempF = -mag;
+                    ok = true;
+                }
+            } else {
+                ok = readFixedDigits(infoStr + i + 1, 3, tempF);
+            }
+            if (ok) {
+                if (tempF >= -100 && tempF <= 160) {
+                    d.tempC = (tempF - 32.0f) * 5.0f / 9.0f;
+                    d.hasTemp = true;
+                    d.hasAny = true;
+                }
+                i += 4;
+                sawTemp = true;
+                continue;
+            }
+            break;
+        }
+
+        if ((tag == 'r' || tag == 'p' || tag == 'P') && i + 4 <= len) {
+            int val = 0;
+            if (isFixedDotsOrSpaces(infoStr + i + 1, 3)) {
+                i += 4;
+                sawRain = true;
+                continue;
+            }
+            if (readFixedDigits(infoStr + i + 1, 3, val)) {
+                if (val >= 0 && val <= 999) {
+                    float mm = val * 0.254f; // Centesimas de pulgada -> mm
+                    if (tag == 'r') { d.rain1hMm = mm;  d.hasRain1h = true; }
+                    else if (tag == 'p') { d.rain24hMm = mm; d.hasRain24h = true; }
+                    else { d.rainMidMm = mm; d.hasRainMid = true; }
+                    d.hasAny = true;
+                }
+                i += 4;
+                sawRain = true;
+                continue;
+            }
+            break;
+        }
+
+        if (tag == 'h' && i + 3 <= len) {
+            int val = 0;
+            if (isFixedDotsOrSpaces(infoStr + i + 1, 2)) {
+                i += 3;
+                sawHum = true;
+                continue;
+            }
+            if (readFixedDigits(infoStr + i + 1, 2, val)) {
+                if (val >= 0 && val <= 100) {
+                    d.humidityPct = (val == 0) ? 100 : (uint8_t)val;
+                    d.hasHumidity = true;
+                    d.hasAny = true;
+                }
+                i += 3;
+                sawHum = true;
+                continue;
+            }
+            break;
+        }
+
+        if (tag == 'b' && i + 6 <= len) {
+            int val = 0;
+            if (isFixedDotsOrSpaces(infoStr + i + 1, 5)) {
+                i += 6;
+                sawBaro = true;
+                continue;
+            }
+            if (readFixedDigits(infoStr + i + 1, 5, val)) {
+                float hpa = val / 10.0f;
+                if (hpa >= 800.0f && hpa <= 1100.0f) {
+                    d.pressureHpa = hpa;
+                    d.hasPressure = true;
+                    d.hasAny = true;
+                }
+                i += 6;
+                sawBaro = true;
+                continue;
+            }
+            break;
+        }
+
+        if ((tag == 'l' || tag == 'L' || tag == '#') && i + 4 <= len) {
+            int dummy = 0;
+            if (isFixedDotsOrSpaces(infoStr + i + 1, 3) || readFixedDigits(infoStr + i + 1, 3, dummy)) {
+                i += 4;
+                continue;
+            }
+            break;
+        }
+
+        break;
+    }
+
+    outConsumed = i;
+}
+
+static bool isLeadingWxEquipCode(const String& tail, int& outSkipLen) {
+    outSkipLen = 0;
+    if (tail.length() == 0 || tail.charAt(0) == ' ') return false;
+
+    int sp = tail.indexOf(' ');
+    int tokLen = (sp >= 0) ? sp : (int)tail.length();
+    if (tokLen < 2 || tokLen > 8) return false;
+
+    char c0 = tail.charAt(0);
+    // Codigo tipico de unidad meteorologica pegado tras la presion (ej. eMB50, eVP2, eCWOP)
+    if (c0 == 'e' && tokLen >= 3) {
+        for (int i = 1; i < tokLen; i++) {
+            unsigned char ch = (unsigned char)tail.charAt(i);
+            if (!isupper(ch) && !isdigit(ch) && ch != '_' && ch != '-') return false;
+        }
+        outSkipLen = (sp >= 0) ? (sp + 1) : tokLen;
+        return true;
+    }
+    // Codigo corto tipo X1d
+    if (c0 == 'X' && tokLen >= 2 && tokLen <= 4) {
+        bool hasDigit = false;
+        for (int i = 1; i < tokLen; i++) {
+            unsigned char ch = (unsigned char)tail.charAt(i);
+            if (isdigit(ch)) hasDigit = true;
+            else if (!isalpha(ch)) return false;
+        }
+        if (hasDigit) {
+            outSkipLen = (sp >= 0) ? (sp + 1) : tokLen;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void formatWxComment(const ParsedWxDetails& d, bool hasAlt, int altM,
+                            const char* cleanTail, bool hadTelemetry,
+                            char* out, size_t outSize) {
+    out[0] = '\0';
+    char tok[28];
+
+    if (d.hasTemp) {
+        snprintf(tok, sizeof(tok), "%.1fC", d.tempC);
+        appendToken(out, outSize, tok);
+    }
+    if (d.hasHumidity) {
+        snprintf(tok, sizeof(tok), "%u%%", (unsigned)d.humidityPct);
+        appendToken(out, outSize, tok);
+    }
+    if (d.hasPressure) {
+        snprintf(tok, sizeof(tok), "%.0fhPa", d.pressureHpa);
+        appendToken(out, outSize, tok);
+    }
+    bool showWind = d.hasWind && d.windKmh >= 0.5f;
+    bool showGust = d.hasGust && d.gustKmh >= 0.5f && (!d.hasWind || d.gustKmh > d.windKmh + 0.5f);
+    if (showWind) {
+        snprintf(tok, sizeof(tok), "V:%.0fk", d.windKmh);
+        appendToken(out, outSize, tok);
+    }
+    if (showGust) {
+        snprintf(tok, sizeof(tok), "R:%.0fk", d.gustKmh);
+        appendToken(out, outSize, tok);
+    }
+    if (d.hasWindDir && (showWind || showGust)) {
+        appendToken(out, outSize, degToCardinalEs(d.windDirDeg));
+    }
+    if (d.hasRain1h && d.rain1hMm >= 0.1f) {
+        snprintf(tok, sizeof(tok), "L1:%.1f", d.rain1hMm);
+        appendToken(out, outSize, tok);
+    }
+    if (d.hasRain24h && d.rain24hMm >= 0.1f) {
+        snprintf(tok, sizeof(tok), "L24:%.1f", d.rain24hMm);
+        appendToken(out, outSize, tok);
+    } else if (d.hasRainMid && d.rainMidMm >= 0.1f) {
+        snprintf(tok, sizeof(tok), "Ll:%.1f", d.rainMidMm);
+        appendToken(out, outSize, tok);
+    }
+    if (d.hasSnow24h && d.snow24hCm >= 0.5f) {
+        snprintf(tok, sizeof(tok), "N:%.0fcm", d.snow24hCm);
+        appendToken(out, outSize, tok);
+    }
+    if (hasAlt) {
+        snprintf(tok, sizeof(tok), "%dm", altM);
+        appendToken(out, outSize, tok);
+    }
+    if (cleanTail && cleanTail[0] != '\0') {
+        appendToken(out, outSize, cleanTail);
+    }
+    if (out[0] == '\0' && hadTelemetry) {
+        appendToken(out, outSize, "[TLM]");
+    }
 }
 
 static void IRAM_ATTR onLoraDio1Rise() {
@@ -566,27 +1113,13 @@ void TransportManager::loopNetwork() {
 }
 
 void TransportManager::parseWeatherFields(const char* infoStr, WeatherData& wx) {
-    const char* p = nullptr;
-    if ((p = strstr(infoStr, "t")) != nullptr && isdigit(p[1]) && isdigit(p[2]) && isdigit(p[3])) {
-        int tempF = atoi(String(p + 1).substring(0, 3).c_str());
-        wx.tempC = (tempF - 32.0f) * 5.0f / 9.0f;
-        wx.hasTemp = true;
-    }
-    if ((p = strstr(infoStr, "h")) != nullptr && isdigit(p[1]) && isdigit(p[2])) {
-        int hum = atoi(String(p + 1).substring(0, 2).c_str());
-        wx.humidityPct = (hum == 0) ? 100 : (uint8_t)hum;
-        wx.hasHumidity = true;
-    }
-    if ((p = strstr(infoStr, "b")) != nullptr && isdigit(p[1]) && isdigit(p[2]) && isdigit(p[3]) && isdigit(p[4])) {
-        int baro = atoi(String(p + 1).substring(0, 5).c_str());
-        wx.pressureHpa = baro / 10.0f;
-        wx.hasPressure = true;
-    }
-    if ((p = strstr(infoStr, "s")) != nullptr && isdigit(p[1]) && isdigit(p[2]) && isdigit(p[3])) {
-        int mph = atoi(String(p + 1).substring(0, 3).c_str());
-        wx.windKmh = mph * 1.60934f;
-        wx.hasWind = true;
-    }
+    ParsedWxDetails d{};
+    size_t consumed = 0;
+    parseWeatherDetails(infoStr, true, d, consumed);
+    if (d.hasTemp)     { wx.tempC = d.tempC;             wx.hasTemp = true; }
+    if (d.hasHumidity) { wx.humidityPct = d.humidityPct; wx.hasHumidity = true; }
+    if (d.hasPressure) { wx.pressureHpa = d.pressureHpa; wx.hasPressure = true; }
+    if (d.hasWind)     { wx.windKmh = d.windKmh;         wx.hasWind = true; }
 }
 
 void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromInternet, int16_t rssi, float snr) {
@@ -695,7 +1228,7 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
         return;
     }
 
-    // 2. Posición sin compresión o comprimida Base-91 (!, =, /, @) u Objeto (;)
+    // 2. Posicion sin compresion o comprimida Base-91 (!, =, /, @) u Objeto (;)
     int posOffset = -1;
     bool isObj = false;
     String entityName = sender;
@@ -713,20 +1246,24 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
     }
 
     bool parsedPos = false;
+    bool usedBase91 = false;
     double lat = 0.0;
     double lon = 0.0;
     char sym = '-';
-    String comment = "";
+    uint8_t compC = ' ';
+    uint8_t compS = ' ';
+    uint8_t compT = ' ';
+    String rawComment = "";
 
-    // 2a. Formato sin compresión (DDMM.MMN/DDDMM.MMEs)
+    // 2a. Formato sin compresion (DDMM.MMN/DDDMM.MMEs)
     if (posOffset >= 0 && info.length() >= posOffset + 19) {
         String posPart = info.substring(posOffset, posOffset + 19);
         char latHemi = posPart.charAt(7);
         char lonHemi = posPart.charAt(17);
 
         if ((latHemi == 'N' || latHemi == 'S') && (lonHemi == 'E' || lonHemi == 'W') &&
-            isdigit(posPart.charAt(0)) && isdigit(posPart.charAt(1)) &&
-            isdigit(posPart.charAt(9)) && isdigit(posPart.charAt(10))) {
+            isdigit((unsigned char)posPart.charAt(0)) && isdigit((unsigned char)posPart.charAt(1)) &&
+            isdigit((unsigned char)posPart.charAt(9)) && isdigit((unsigned char)posPart.charAt(10))) {
             double latDeg = posPart.substring(0, 2).toDouble();
             double latMin = posPart.substring(2, 7).toDouble();
             lat = latDeg + (latMin / 60.0);
@@ -738,7 +1275,7 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
             if (lonHemi == 'W') lon = -lon;
 
             sym = posPart.charAt(18);
-            comment = info.substring(posOffset + 19);
+            rawComment = info.substring(posOffset + 19);
             parsedPos = (lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0);
         }
     }
@@ -772,8 +1309,12 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
                 lat = cLat;
                 lon = cLon;
                 sym = info.charAt(posOffset + 9);
-                comment = info.substring(posOffset + 13);
+                compC = (uint8_t)info.charAt(posOffset + 10);
+                compS = (uint8_t)info.charAt(posOffset + 11);
+                compT = (uint8_t)info.charAt(posOffset + 12);
+                rawComment = info.substring(posOffset + 13);
                 parsedPos = true;
+                usedBase91 = true;
             }
         }
     }
@@ -785,11 +1326,113 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
         return;
     }
 
-    comment.trim();
+    // 3. Formateo legible de comentario, WX, altitud, rumbo/velocidad y limpieza DAO/TLM
+    bool isWx = (sym == '_');
+    bool hasAlt = false;
+    int altM = 0;
+    bool hasCourse = false;
+    int courseDeg = 0;
+    bool hasSpeed = false;
+    float speedKmh = 0.0f;
+    bool hadTelemetry = false;
+    ParsedWxDetails wxDetails{};
+
+    if (usedBase91 && compC >= 33 && compC <= 122 && compS >= 33 && compS <= 122) {
+        bool isCompressedAlt = (compT >= 33) && (((compT - 33) & 0x18) == 0x10);
+        if (isCompressedAlt) {
+            int csVal = (int)(compC - 33) * 91 + (int)(compS - 33);
+            double altFt = pow(1.002, (double)csVal);
+            if (altFt >= -1500.0 && altFt <= 150000.0) {
+                hasAlt = true;
+                altM = (int)round(altFt * 0.3048);
+            }
+        } else {
+            int dir = ((int)(compC - 33) * 4) % 360;
+            float knots = powf(1.08f, (float)(compS - 33)) - 1.0f;
+            if (knots >= 0.0f && knots <= 220.0f) {
+                float kmh = knots * 1.852f;
+                if (isWx) {
+                    wxDetails.hasWind = true;
+                    wxDetails.windKmh = kmh;
+                    wxDetails.hasAny = true;
+                    if (knots >= 0.5f) {
+                        wxDetails.hasWindDir = true;
+                        wxDetails.windDirDeg = dir;
+                    }
+                } else if (kmh >= 1.5f) {
+                    hasSpeed = true;
+                    speedKmh = kmh;
+                    hasCourse = true;
+                    courseDeg = dir;
+                }
+            }
+        }
+    }
+
+    char formattedComment[80];
+    formattedComment[0] = '\0';
+
+    if (isWx) {
+        size_t consumed = 0;
+        parseWeatherDetails(rawComment.c_str(), true, wxDetails, consumed);
+
+        String tail = rawComment.substring((unsigned int)consumed);
+        extractAndRemoveAltitude(tail, hasAlt, altM);
+
+        // Omite solo codigos de equipo pegados (ej. eMB50, X1d) sin recortar palabras como LoRa o iGate
+        int skipLen = 0;
+        if (consumed > 0 && isLeadingWxEquipCode(tail, skipLen)) {
+            tail = (skipLen < (int)tail.length()) ? tail.substring(skipLen) : "";
+        }
+
+        stripDaoAndTelemetry(tail, hadTelemetry);
+        char cleanTail[64];
+        normalizeSpacesAndPrintable(tail, cleanTail, sizeof(cleanTail));
+        formatWxComment(wxDetails, hasAlt, altM, cleanTail, hadTelemetry,
+                        formattedComment, sizeof(formattedComment));
+    } else {
+        String work = rawComment;
+        stripDaoAndTelemetry(work, hadTelemetry);
+        extractAndRemoveAltitude(work, hasAlt, altM);
+        char phgRngBadge[16];
+        phgRngBadge[0] = '\0';
+        if (!usedBase91) {
+            parseLeadingCourseSpeed(work, hasCourse, courseDeg, hasSpeed, speedKmh);
+            parseLeadingPhgRng(work, phgRngBadge, sizeof(phgRngBadge));
+        }
+
+        char cleanTail[72];
+        normalizeSpacesAndPrintable(work, cleanTail, sizeof(cleanTail));
+
+        char tok[24];
+        if (hasSpeed && speedKmh >= 1.5f) {
+            if (hasCourse) {
+                snprintf(tok, sizeof(tok), "%s %.0fkm/h", degToCardinalEs(courseDeg), speedKmh);
+            } else {
+                snprintf(tok, sizeof(tok), "%.0fkm/h", speedKmh);
+            }
+            appendToken(formattedComment, sizeof(formattedComment), tok);
+        }
+        if (hasAlt) {
+            snprintf(tok, sizeof(tok), "%dm", altM);
+            appendToken(formattedComment, sizeof(formattedComment), tok);
+        }
+        if (phgRngBadge[0] != '\0') {
+            appendToken(formattedComment, sizeof(formattedComment), phgRngBadge);
+        }
+        if (cleanTail[0] != '\0') {
+            appendToken(formattedComment, sizeof(formattedComment), cleanTail);
+        }
+        if (formattedComment[0] == '\0' && hadTelemetry) {
+            appendToken(formattedComment, sizeof(formattedComment), "[TLM]");
+        }
+    }
 
     StationInfo st{};
     strncpy(st.callsign, entityName.c_str(), sizeof(st.callsign) - 1);
-    strncpy(st.comment, comment.c_str(), sizeof(st.comment) - 1);
+    st.callsign[sizeof(st.callsign) - 1] = '\0';
+    strncpy(st.comment, formattedComment, sizeof(st.comment) - 1);
+    st.comment[sizeof(st.comment) - 1] = '\0';
     st.symbol = sym;
     st.lat = lat;
     st.lon = lon;
@@ -799,7 +1442,7 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
     st.viaInternet = fromInternet;
     st.canMessage = (dti == '=' || dti == '@');
     st.isObject = isObj;
-    st.isWx = (sym == '_');
+    st.isWx = isWx;
     st.lastSeenMs = millis();
 
     if (_state->hasValidPosition) {
@@ -822,10 +1465,14 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
         WeatherData wx{};
         wx.valid = true;
         strncpy(wx.callsign, st.callsign, sizeof(wx.callsign) - 1);
+        wx.callsign[sizeof(wx.callsign) - 1] = '\0';
         wx.distanceKm = st.distanceKm;
         wx.viaInternet = fromInternet;
         wx.updatedMs = millis();
-        parseWeatherFields(comment.c_str(), wx);
+        if (wxDetails.hasTemp)     { wx.tempC = wxDetails.tempC;             wx.hasTemp = true; }
+        if (wxDetails.hasHumidity) { wx.humidityPct = wxDetails.humidityPct; wx.hasHumidity = true; }
+        if (wxDetails.hasPressure) { wx.pressureHpa = wxDetails.pressureHpa; wx.hasPressure = true; }
+        if (wxDetails.hasWind)     { wx.windKmh = wxDetails.windKmh;         wx.hasWind = true; }
         if (wx.hasTemp || wx.hasPressure || wx.hasHumidity) {
             _state->localWx = wx;
         }
