@@ -1709,65 +1709,51 @@
   }
 
   async function fetchGithubReleaseBinary(repo, statusEl) {
-    if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
-      throw new Error('Repositorio invalido. Usa formato usuario/repositorio.');
-    }
-
-    statusEl.textContent = `Consultando ultimo release de ${repo}...`;
-    let relJson = null;
-    const relResp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`);
-    if (relResp.ok) {
-      relJson = await relResp.json();
-    } else if (relResp.status === 404) {
-      const listResp = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=1`);
-      if (!listResp.ok) throw new Error(`No se encontraron releases en GitHub (HTTP ${listResp.status}).`);
-      const list = await listResp.json();
-      if (!Array.isArray(list) || list.length === 0) {
-        throw new Error('El repositorio aun no tiene releases publicados.');
-      }
-      relJson = list[0];
-    } else {
-      throw new Error(`Error consultando GitHub Releases (HTTP ${relResp.status}).`);
-    }
-
-    const assets = relJson.assets || [];
-    const binAsset = assets.find((a) => a.name.toLowerCase().includes('merged') && a.name.endsWith('.bin'))
-                  || assets.find((a) => a.name.endsWith('.bin'));
-    if (!binAsset) throw new Error('El release no contiene archivos .bin adjuntos.');
-
-    if (binAsset.name.toLowerCase().includes('merged')) {
-      document.getElementById('selFlashOffset').value = '0x0';
-    }
-
-    statusEl.textContent = `Descargando ${binAsset.name}...`;
-    log(`Descargando ${binAsset.name} (${relJson.tag_name})...`, '#00d8ff');
-
-    let dlResp = null;
-    try {
-      dlResp = await fetch(binAsset.browser_download_url);
-      if (!dlResp.ok) throw new Error(`HTTP ${dlResp.status}`);
-    } catch (_) {
-      if (binAsset.url) {
-        try {
-          dlResp = await fetch(binAsset.url, {
-            headers: { Accept: 'application/octet-stream' }
-          });
-          if (!dlResp.ok) throw new Error(`HTTP ${dlResp.status}`);
-        } catch (err2) {
-          throw new Error(`El navegador bloqueo la descarga automatica (${err2.message}). Descarga ${binAsset.name} desde Releases y usa la opcion de archivo local.`);
-        }
-      } else {
-        throw new Error(`No se pudo descargar ${binAsset.name}. Descargalo desde Releases y usa la opcion de archivo local.`);
-      }
-    }
-
-    const buf = await dlResp.arrayBuffer();
-    if (!buf || buf.byteLength === 0) {
-      throw new Error('El binario descargado esta vacio.');
-    }
-    log(`Binario listo: ${binAsset.name} (${(buf.byteLength / 1024).toFixed(0)} KB)`, '#10b981');
-    return buf;
+  if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
+    throw new Error('Repositorio invalido. Usa formato usuario/repositorio.');
   }
+
+  const [owner, repoName] = repo.split('/');
+  const manifestUrl = `https://${owner.toLowerCase()}.github.io/${repoName}/firmware/latest.json`;
+
+  statusEl.textContent = `Consultando ultimo firmware publicado de ${repo}...`;
+  const manResp = await fetch(manifestUrl, { cache: 'no-store' });
+  if (!manResp.ok) {
+    throw new Error(
+      `No se encontro el manifiesto de firmware en GitHub Pages (HTTP ${manResp.status}). ` +
+      `Descarga el .bin desde https://github.com/${repo}/releases y usa la opcion de archivo local.`
+    );
+  }
+
+  const manifest = await manResp.json();
+  if (!manifest || !manifest.file) {
+    throw new Error('El manifiesto firmware/latest.json no indica un archivo .bin valido.');
+  }
+
+  if (manifest.file.toLowerCase().includes('merged')) {
+    document.getElementById('selFlashOffset').value = '0x0';
+  }
+
+  const binUrl = new URL(manifest.file, manifestUrl).href;
+  statusEl.textContent = `Descargando ${manifest.file}...`;
+  log(`Descargando ${manifest.file} (${manifest.tag || 'latest'})...`, '#00d8ff');
+
+  const dlResp = await fetch(binUrl, { cache: 'no-store' });
+  if (!dlResp.ok) {
+    throw new Error(
+      `Error descargando ${manifest.file} (HTTP ${dlResp.status}). ` +
+      `Descargalo desde https://github.com/${repo}/releases y usa archivo local.`
+    );
+  }
+
+  const buf = await dlResp.arrayBuffer();
+  if (!buf || buf.byteLength === 0) {
+    throw new Error('El binario descargado esta vacio.');
+  }
+
+  log(`Binario listo: ${manifest.file} (${(buf.byteLength / 1024).toFixed(0)} KB)`, '#10b981');
+  return buf;
+}
 
   document.getElementById('btnFlashUsb').addEventListener('click', async () => {
     if (!('serial' in navigator)) {

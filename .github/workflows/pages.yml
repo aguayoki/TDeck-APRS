@@ -2,11 +2,10 @@ name: Deploy Web Studio to GitHub Pages
 
 on:
   push:
-    branches:
-      - main
+    branches: ["main"]
     paths:
-      - 'tools/sd_preparer.html'
-      - '.github/workflows/pages.yml'
+      - "tools/sd_preparer.html"
+      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
@@ -15,33 +14,61 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: "pages"
+  cancel-in-progress: false
 
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Preparar sitio estatico y binario mas reciente
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p _site/firmware
+          cp tools/sd_preparer.html _site/index.html
+
+          TAG=$(gh release view --repo "${{ github.repository }}" --json tagName --jq '.tagName' 2>/dev/null || true)
+          if [ -z "$TAG" ]; then
+            TAG=$(gh release list --repo "${{ github.repository }}" --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)
+          fi
+
+          if [ -n "$TAG" ]; then
+            echo "Descargando firmware del release: $TAG"
+            if ! gh release download "$TAG" --repo "${{ github.repository }}" --pattern "*merged*.bin" --dir _site/firmware --clobber; then
+              gh release download "$TAG" --repo "${{ github.repository }}" --pattern "*.bin" --dir _site/firmware --clobber || true
+            fi
+
+            BIN_PATH=$(ls _site/firmware/*.bin 2>/dev/null | head -n 1 || true)
+            if [ -n "$BIN_PATH" ]; then
+              BIN_NAME=$(basename "$BIN_PATH")
+              printf '{\n  "tag": "%s",\n  "file": "%s"\n}\n' "$TAG" "$BIN_NAME" > _site/firmware/latest.json
+              cat _site/firmware/latest.json
+            else
+              echo "Aviso: no se encontro ningun archivo .bin en el release $TAG"
+            fi
+          else
+            echo "Aviso: no se encontraron releases publicados todavia"
+          fi
+
+      - name: Configurar Pages
+        uses: actions/configure-pages@v5
+
+      - name: Subir artifact de Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
   deploy:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    needs: build
     steps:
-      - name: Checkout repositorio
-        uses: actions/checkout@v4
-
-      - name: Preparar artefacto web
-        run: |
-          mkdir -p _site
-          cp tools/sd_preparer.html _site/index.html
-          cp tools/sd_preparer.html _site/sd_preparer.html
-
-      - name: Configurar GitHub Pages
-        uses: actions/configure-pages@v5
-
-      - name: Subir artefacto de Pages
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: '_site'
-
       - name: Desplegar en GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
