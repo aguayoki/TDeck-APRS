@@ -314,7 +314,7 @@ void UIManager::handleCharInput(char c) {
             _needsFullRedraw = true;
             return;
         } else if (upChar == 'L') {
-            _state->mapLayer = (MapLayer)(((int)_state->mapLayer + 1) % 3);
+            _state->mapLayer = _maps->cycleLayer(_state->mapLayer, 1);
             clearTileAndMissingCache();
             _config->save(*_state);
             showToast(_maps->getLayerName(_state->mapLayer));
@@ -375,6 +375,17 @@ void UIManager::handleCharInput(char c) {
             _editingSetting = false;
             _editingSelector = false;
             openDebugView();
+            break;
+        case 'F':
+            if (_currentView == ActiveView::MAIN_TRACKER ||
+                _currentView == ActiveView::STATION_LIST ||
+                _currentView == ActiveView::TACTICAL_MAP) {
+                cycleStationFilter(1);
+                char fltToast[32];
+                snprintf(fltToast, sizeof(fltToast), "Filtro: %s", getStationFilterLongName());
+                showToast(fltToast);
+                _needsFullRedraw = true;
+            }
             break;
         case 'P':
             captureScreenshotToSd();
@@ -483,7 +494,11 @@ void UIManager::pollTrackball() {
             } else if (_sosConfirmModal) {
                 _sosConfirmOption = 0;
             } else if (_stationActionModal) {
-                _stationActionOption = (_stationActionOption + 2) % 3;
+                if (_modalStation.canMessage) {
+                    _stationActionOption = (_stationActionOption + 2) % 3;
+                } else {
+                    _stationActionOption = (_stationActionOption == 2) ? 1 : 2;
+                }
             } else if (_wifiScanModal) {
                 _wifiTargetSlot = (_wifiTargetSlot + 2) % 3;
             } else if (_newChatModal) {
@@ -496,8 +511,7 @@ void UIManager::pollTrackball() {
                         }
                         break;
                     case ActiveView::STATION_LIST:
-                        _stationFilter = (StationFilter)(((int)_stationFilter + 5) % 6);
-                        _selectedStationIdx = 0;
+                        cycleStationFilter(-1);
                         break;
                     case ActiveView::TACTICAL_MAP:
                         _mapPanX -= 64;
@@ -524,7 +538,11 @@ void UIManager::pollTrackball() {
             } else if (_sosConfirmModal) {
                 _sosConfirmOption = 1;
             } else if (_stationActionModal) {
-                _stationActionOption = (_stationActionOption + 1) % 3;
+                if (_modalStation.canMessage) {
+                    _stationActionOption = (_stationActionOption + 1) % 3;
+                } else {
+                    _stationActionOption = (_stationActionOption == 1) ? 2 : 1;
+                }
             } else if (_wifiScanModal) {
                 _wifiTargetSlot = (_wifiTargetSlot + 1) % 3;
             } else if (_newChatModal) {
@@ -537,8 +555,7 @@ void UIManager::pollTrackball() {
                         }
                         break;
                     case ActiveView::STATION_LIST:
-                        _stationFilter = (StationFilter)(((int)_stationFilter + 1) % 6);
-                        _selectedStationIdx = 0;
+                        cycleStationFilter(1);
                         break;
                     case ActiveView::TACTICAL_MAP:
                         _mapPanX += 64;
@@ -565,7 +582,11 @@ void UIManager::pollTrackball() {
             } else if (_sosConfirmModal) {
                 _sosConfirmOption = (_sosConfirmOption + 1) % 2;
             } else if (_stationActionModal) {
-                _stationActionOption = (_stationActionOption + 2) % 3;
+                if (_modalStation.canMessage) {
+                    _stationActionOption = (_stationActionOption + 2) % 3;
+                } else {
+                    _stationActionOption = (_stationActionOption == 2) ? 1 : 2;
+                }
             } else if (_wifiScanModal) {
                 if (_wifiScanRow > 0) _wifiScanRow--;
             } else if (_newChatModal) {
@@ -611,22 +632,30 @@ void UIManager::pollTrackball() {
             } else if (_sosConfirmModal) {
                 _sosConfirmOption = (_sosConfirmOption + 1) % 2;
             } else if (_stationActionModal) {
-                _stationActionOption = (_stationActionOption + 1) % 3;
+                if (_modalStation.canMessage) {
+                    _stationActionOption = (_stationActionOption + 1) % 3;
+                } else {
+                    _stationActionOption = (_stationActionOption == 1) ? 2 : 1;
+                }
             } else if (_wifiScanModal) {
                 if (_wifiScanRow + 1 < _scannedCount) _wifiScanRow++;
             } else if (_newChatModal) {
                 if (_newChatBotIdx < kQuickBotCount) _newChatBotIdx++;
             } else {
                 switch (_currentView) {
-                    case ActiveView::MAIN_TRACKER:
-                        if (_homeRxIdx + 1 < (int)_store->getStationCount()) _homeRxIdx++;
+                    case ActiveView::MAIN_TRACKER: {
+                        size_t fltCnt = getFilteredStationCount();
+                        if (fltCnt > 0 && _homeRxIdx + 1 < (int)fltCnt) _homeRxIdx++;
                         break;
+                    }
                     case ActiveView::MENU_SCREEN:
                         if (_menuRow < 5) _menuRow++;
                         break;
-                    case ActiveView::STATION_LIST:
-                        if (_selectedStationIdx + 1 < (int)getFilteredStationCount()) _selectedStationIdx++;
+                    case ActiveView::STATION_LIST: {
+                        size_t fltCnt = getFilteredStationCount();
+                        if (fltCnt > 0 && _selectedStationIdx + 1 < (int)fltCnt) _selectedStationIdx++;
                         break;
+                    }
                     case ActiveView::CHAT_INBOX:
                         if (_inboxRow + 1 < (int)_store->getConversationCount()) _inboxRow++;
                         break;
@@ -685,7 +714,7 @@ void UIManager::pollTrackball() {
                 switch (_currentView) {
                     case ActiveView::MAIN_TRACKER: {
                         StationInfo st{};
-                        if (_store->getStation(_homeRxIdx, st)) {
+                        if (getFilteredStation(_homeRxIdx, st)) {
                             openStationModal(st);
                         }
                         break;
@@ -975,8 +1004,7 @@ void UIManager::pollTouch() {
                             } else if (_currentView == ActiveView::MENU_SCREEN) {
                                 sleepScreenNow();
                             } else if (_currentView == ActiveView::STATION_LIST && !_stationActionModal) {
-                                _stationFilter = (StationFilter)(((int)_stationFilter + 1) % 6);
-                                _selectedStationIdx = 0;
+                                cycleStationFilter(1);
                             } else if (_currentView == ActiveView::CHAT_INBOX) {
                                 _newChatModal = true;
                                 _newChatBotIdx = 0;
@@ -1044,9 +1072,17 @@ void UIManager::pollTouch() {
                             }
                         }
                         _needsFullRedraw = true;
-                    } else if (_currentView == ActiveView::MAIN_TRACKER && ty >= 128 && ty <= 203) {
+                    } else if (_currentView == ActiveView::MAIN_TRACKER && !_stationActionModal &&
+                               ty >= 128 && ty <= 146 && tx >= 216 && tx <= 316) {
+                        cycleStationFilter(1);
+                        char fltToast[32];
+                        snprintf(fltToast, sizeof(fltToast), "Filtro: %s", getStationFilterLongName());
+                        showToast(fltToast);
+                        _needsFullRedraw = true;
+                    } else if (_currentView == ActiveView::MAIN_TRACKER && !_stationActionModal &&
+                               ty >= 128 && ty <= 203) {
                         StationInfo sel{};
-                        if (_store->getStation(_homeRxIdx, sel)) {
+                        if (getFilteredStation(_homeRxIdx, sel)) {
                             openStationModal(sel);
                         }
                     } else if (_currentView == ActiveView::MENU_SCREEN && ty >= 26 && ty <= 200) {
@@ -1105,11 +1141,17 @@ void UIManager::pollTouch() {
                         else startEditingPeer();
                         _needsFullRedraw = true;
                     } else if (_currentView == ActiveView::TACTICAL_MAP && ty >= 24 && ty <= 203) {
-                        if (tx >= 4 && tx <= 138 && ty >= 26 && ty <= 46) {
-                            _state->mapLayer = (MapLayer)(((int)_state->mapLayer + 1) % 3);
+                        if (tx >= 4 && tx <= 94 && ty >= 26 && ty <= 46) {
+                            _state->mapLayer = _maps->cycleLayer(_state->mapLayer, 1);
                             clearTileAndMissingCache();
                             _config->save(*_state);
                             showToast(_maps->getLayerName(_state->mapLayer));
+                            _needsFullRedraw = true;
+                        } else if (tx >= 98 && tx <= 184 && ty >= 26 && ty <= 46) {
+                            cycleStationFilter(1);
+                            char fltToast[32];
+                            snprintf(fltToast, sizeof(fltToast), "Filtro: %s", getStationFilterLongName());
+                            showToast(fltToast);
                             _needsFullRedraw = true;
                         } else if (_state->hasTarget && tx >= 4 && tx <= 196 && ty >= 47 && ty <= 69) {
                             clearNavigationTarget();
@@ -1117,9 +1159,14 @@ void UIManager::pollTouch() {
                             _needsFullRedraw = true;
                         } else if (_selectedMapCallsign[0] != '\0' && ty >= 132 && ty <= 200) {
                             if (tx >= 14 && tx <= 108 && ty >= 174) {
-                                selectChatPeer(_selectedMapCallsign);
-                                _selectedMapCallsign[0] = '\0';
-                                _currentView = ActiveView::MESSAGING;
+                                StationInfo det{};
+                                if (_store->findStation(_selectedMapCallsign, det) && det.canMessage) {
+                                    selectChatPeer(_selectedMapCallsign);
+                                    _selectedMapCallsign[0] = '\0';
+                                    _currentView = ActiveView::MESSAGING;
+                                } else {
+                                    showToast("Estacion sin mensajeria");
+                                }
                             } else if (tx >= 114 && tx <= 208 && ty >= 174) {
                                 StationInfo st{};
                                 if (_store->findStation(_selectedMapCallsign, st)) {

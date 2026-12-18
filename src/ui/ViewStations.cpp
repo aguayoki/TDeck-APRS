@@ -3,20 +3,29 @@
 void UIManager::openStationModal(const StationInfo& st) {
     _modalStation = st;
     _stationActionModal = true;
-    _stationActionOption = 0;
+    // Si la estacion no soporta mensajeria, el foco inicia en TARGET (opcion 1)
+    _stationActionOption = st.canMessage ? 0 : 1;
     _needsFullRedraw = true;
 }
 
 void UIManager::executeStationModalAction(uint8_t option) {
-    _stationActionModal = false;
     if (option == 0) {
+        if (!_modalStation.canMessage) {
+            showToast("Estacion sin mensajeria");
+            _stationActionOption = 1;
+            _needsFullRedraw = true;
+            return;
+        }
+        _stationActionModal = false;
         selectChatPeer(_modalStation.callsign);
         _currentView = ActiveView::MESSAGING;
     } else if (option == 1) {
+        _stationActionModal = false;
         setNavigationTarget(_modalStation);
         _currentView = ActiveView::MAIN_TRACKER;
         showToast("Target fijado");
     } else if (option == 2) {
+        _stationActionModal = false;
         openMapCenteredOn(_modalStation);
     }
     _needsFullRedraw = true;
@@ -37,6 +46,48 @@ void UIManager::clearNavigationTarget() {
     _state->targetBearingDeg = 0.0f;
 }
 
+bool UIManager::matchesStationFilter(const StationInfo& st) const {
+    if (_stationFilter == StationFilter::RF_ONLY && st.viaInternet) return false;
+    if (_stationFilter == StationFilter::IS_ONLY && !st.viaInternet) return false;
+    if (_stationFilter == StationFilter::MSG_CAPABLE && !st.canMessage) return false;
+    if (_stationFilter == StationFilter::OBJECTS && !st.isObject) return false;
+    if (_stationFilter == StationFilter::WX_ONLY && !st.isWx) return false;
+    return true;
+}
+
+const char* UIManager::getStationFilterShortName() const {
+    switch (_stationFilter) {
+        case StationFilter::RF_ONLY:     return "RF";
+        case StationFilter::IS_ONLY:     return "IS";
+        case StationFilter::MSG_CAPABLE: return "MSG";
+        case StationFilter::OBJECTS:     return "OBJ";
+        case StationFilter::WX_ONLY:     return "WX";
+        case StationFilter::ALL:
+        default:                         return "TODAS";
+    }
+}
+
+const char* UIManager::getStationFilterLongName() const {
+    switch (_stationFilter) {
+        case StationFilter::RF_ONLY:     return "SOLO RF";
+        case StationFilter::IS_ONLY:     return "APRS-IS";
+        case StationFilter::MSG_CAPABLE: return "CON MSG";
+        case StationFilter::OBJECTS:     return "OBJETOS";
+        case StationFilter::WX_ONLY:     return "CLIMA WX";
+        case StationFilter::ALL:
+        default:                         return "TODAS";
+    }
+}
+
+void UIManager::cycleStationFilter(int delta) {
+    int cur = (int)_stationFilter;
+    int step = (delta < 0) ? 5 : 1;
+    _stationFilter = (StationFilter)((cur + step) % 6);
+    _selectedStationIdx = 0;
+    _homeRxIdx = 0;
+    _selectedMapCallsign[0] = '\0';
+}
+
 size_t UIManager::getFilteredStationCount() {
     size_t total = _store->getStationCount();
     if (_stationFilter == StationFilter::ALL) return total;
@@ -45,12 +96,7 @@ size_t UIManager::getFilteredStationCount() {
     for (size_t i = 0; i < total; i++) {
         StationInfo st{};
         if (!_store->getStation(i, st)) break;
-        if (_stationFilter == StationFilter::RF_ONLY && st.viaInternet) continue;
-        if (_stationFilter == StationFilter::IS_ONLY && !st.viaInternet) continue;
-        if (_stationFilter == StationFilter::MSG_CAPABLE && !st.canMessage) continue;
-        if (_stationFilter == StationFilter::OBJECTS && !st.isObject) continue;
-        if (_stationFilter == StationFilter::WX_ONLY && !st.isWx) continue;
-        count++;
+        if (matchesStationFilter(st)) count++;
     }
     return count;
 }
@@ -61,11 +107,7 @@ bool UIManager::getFilteredStation(size_t filteredIdx, StationInfo& out) {
     for (size_t i = 0; i < total; i++) {
         StationInfo st{};
         if (!_store->getStation(i, st)) break;
-        if (_stationFilter == StationFilter::RF_ONLY && st.viaInternet) continue;
-        if (_stationFilter == StationFilter::IS_ONLY && !st.viaInternet) continue;
-        if (_stationFilter == StationFilter::MSG_CAPABLE && !st.canMessage) continue;
-        if (_stationFilter == StationFilter::OBJECTS && !st.isObject) continue;
-        if (_stationFilter == StationFilter::WX_ONLY && !st.isWx) continue;
+        if (!matchesStationFilter(st)) continue;
 
         if (seen == filteredIdx) {
             out = st;
@@ -137,17 +179,33 @@ void UIManager::drawMenuView(TFT_eSprite& gfx) {
 }
 
 void UIManager::drawStationListView(TFT_eSprite& gfx) {
-    const char* fltName = (_stationFilter == StationFilter::RF_ONLY) ? "SOLO RF" :
-                          (_stationFilter == StationFilter::IS_ONLY) ? "APRS-IS" :
-                          (_stationFilter == StationFilter::MSG_CAPABLE) ? "CON MSG" :
-                          (_stationFilter == StationFilter::OBJECTS) ? "OBJETOS" :
-                          (_stationFilter == StationFilter::WX_ONLY) ? "CLIMA WX" : "TODAS";
+    const char* fltName = getStationFilterLongName();
     size_t filteredCount = getFilteredStationCount();
+    if (filteredCount == 0) {
+        _selectedStationIdx = 0;
+    } else if (_selectedStationIdx >= (int)filteredCount) {
+        _selectedStationIdx = (int)filteredCount - 1;
+    }
 
     gfx.setTextSize(1);
     gfx.setTextColor(TFT_CYAN, TFT_BLACK);
     gfx.setCursor(6, 27);
     gfx.printf("LISTA [%s: %d] - Click TB: Opciones", fltName, (int)filteredCount);
+
+    if (filteredCount == 0) {
+        gfx.fillRoundRect(16, 78, 288, 76, 6, 0x10A2);
+        gfx.drawRoundRect(16, 78, 288, 76, 6, 0x5AEB);
+        gfx.setTextDatum(MC_DATUM);
+        gfx.setTextSize(2);
+        gfx.setTextColor(TFT_YELLOW, 0x10A2);
+        char emptyTitle[32];
+        snprintf(emptyTitle, sizeof(emptyTitle), "Sin est. [%s]", getStationFilterShortName());
+        gfx.drawString(emptyTitle, 160, 106);
+        gfx.setTextSize(1);
+        gfx.setTextColor(TFT_LIGHTGREY, 0x10A2);
+        gfx.drawString("TB Izq/Der, FILTRO o tecla F para cambiar", 160, 132);
+        gfx.setTextDatum(TL_DATUM);
+    }
 
     int startIdx = max(0, _selectedStationIdx - 3);
     for (int row = 0; row < 5; row++) {

@@ -60,9 +60,14 @@ enum class SoundAlertMode : uint8_t {
 };
 
 enum class MapLayer : uint8_t {
-    OSM    = 0, // OpenStreetMap (/maps/osm)
-    TOPO   = 1, // OpenTopoMap (/maps/topo)
-    CUSTOM = 2  // Thunderforest Outdoors (/maps/custom)
+    OSM          = 0, // OpenStreetMap clasico (/maps/osm)
+    TOPO         = 1, // OpenTopoMap (/maps/topo)
+    CUSTOM       = 2, // Thunderforest Outdoors (/maps/tf_outdoors, alias legacy CUSTOM)
+    TF_ATLAS     = 3, // Thunderforest Atlas (/maps/tf_atlas)
+    TF_CYCLE     = 4, // Thunderforest OpenCycleMap (/maps/tf_cycle)
+    TF_TRANSPORT = 5, // Thunderforest Transport (/maps/tf_transport)
+    TF_LANDSCAPE = 6, // Thunderforest Landscape (/maps/tf_landscape)
+    COUNT        = 7
 };
 
 struct StationInfo {

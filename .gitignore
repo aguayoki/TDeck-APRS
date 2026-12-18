@@ -1,6 +1,15 @@
 .pio
 .vscode/
-.DS_Store
 Thumbs.db
 include/config.h
 **/apikey.txt
+
+# Cache y bytecode de Python (tools/fetch_tiles.py, scripts/merge_bin.py)
+__pycache__/
+*.py[cod]
+*$py.class
+
+# macOS y artefactos locales de prueba de mapas/capturas
+.DS_Store
+*.rgb565
+*.rgb565.tmp

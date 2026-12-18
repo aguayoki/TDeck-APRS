@@ -2,16 +2,16 @@
 #include <cmath>
 
 void UIManager::clearTileAndMissingCache() {
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 6; i++) {
         _tileCache[i].valid = false;
     }
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 12; i++) {
         _missingTiles[i].retryAfterMs = 0;
     }
 }
 
 uint16_t* UIManager::getCachedTile(MapLayer layer, uint8_t zoom, int tx, int ty) {
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 6; i++) {
         if (_tileCache[i].valid &&
             _tileCache[i].layer == layer &&
             _tileCache[i].zoom == zoom &&
@@ -22,7 +22,7 @@ uint16_t* UIManager::getCachedTile(MapLayer layer, uint8_t zoom, int tx, int ty)
     }
 
     uint32_t now = millis();
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 12; i++) {
         if (_missingTiles[i].layer == layer &&
             _missingTiles[i].zoom == zoom &&
             _missingTiles[i].tx == tx &&
@@ -32,16 +32,28 @@ uint16_t* UIManager::getCachedTile(MapLayer layer, uint8_t zoom, int tx, int ty)
         }
     }
 
-    int slot = ((ty & 1) << 1) | (tx & 1);
+    // Cache de 3 columnas x 2 filas: evita thrashing cuando el visor de 320px cruza 3 teselas
+    int col = ((tx % 3) + 3) % 3;
+    int row = ty & 1;
+    int slot = row * 3 + col;
     if (!_tileCache[slot].pixels) return nullptr;
+
+    bool sdBusy = false;
+    bool loaded = _maps->loadTileFromSd(layer, zoom, tx, ty, _tileCache[slot].pixels, &sdBusy);
+
+    if (sdBusy) {
+        // Bus SPI/SD ocupado por Core 0: no marcar como faltante ni disparar descarga
+        _needsFullRedraw = true;
+        return nullptr;
+    }
 
     _tileCache[slot].tx = tx;
     _tileCache[slot].ty = ty;
     _tileCache[slot].zoom = zoom;
     _tileCache[slot].layer = layer;
-    _tileCache[slot].valid = _maps->loadTileFromSd(layer, zoom, tx, ty, _tileCache[slot].pixels);
+    _tileCache[slot].valid = loaded;
 
-    if (_tileCache[slot].valid) {
+    if (loaded) {
         return _tileCache[slot].pixels;
     }
 
@@ -51,7 +63,7 @@ uint16_t* UIManager::getCachedTile(MapLayer layer, uint8_t zoom, int tx, int ty)
     _missingTiles[missIdx].tx = tx;
     _missingTiles[missIdx].ty = ty;
     _missingTiles[missIdx].retryAfterMs = now + 3500;
-    missIdx = (missIdx + 1) % 8;
+    missIdx = (missIdx + 1) % 12;
     _state->mapNeedsFetch = true;
     return nullptr;
 }
@@ -123,13 +135,17 @@ void UIManager::drawTacticalMapView(TFT_eSprite& gfx) {
     uint16_t* dst = (uint16_t*)gfx.getPointer();
     int baseTx = (int)(viewGx0 >> 8);
     int baseTy = (int)(viewGy0 >> 8);
+    // Una ventana de 320px cruza 3 columnas cuando (viewGx0 & 255) > 192
+    int endTx = (int)((viewGx0 + 319) >> 8);
+    int endTy = (int)((viewGy0 + 179) >> 8);
+    int maxTile = (1 << _mapZoom) - 1;
     int tilesLoaded = 0;
 
     if (dst) {
-        for (int dy = 0; dy < 2; dy++) {
-            for (int dx = 0; dx < 2; dx++) {
-                int tx = baseTx + dx;
-                int ty = baseTy + dy;
+        for (int ty = baseTy; ty <= endTy; ty++) {
+            if (ty < 0 || ty > maxTile) continue;
+            for (int tx = baseTx; tx <= endTx; tx++) {
+                if (tx < 0 || tx > maxTile) continue;
                 uint16_t* tilePixels = getCachedTile(_state->mapLayer, _mapZoom, tx, ty);
                 if (!tilePixels) continue;
 
@@ -168,20 +184,39 @@ void UIManager::drawTacticalMapView(TFT_eSprite& gfx) {
         gfx.setTextDatum(TL_DATUM);
     }
 
-    gfx.fillRoundRect(4, 26, 134, 18, 4, TFT_BLACK);
-    gfx.drawRoundRect(4, 26, 134, 18, 4, TFT_DARKCYAN);
+    // Capsula izquierda: capa activa + zoom (tocar para ciclar capas habilitadas)
+    gfx.fillRoundRect(4, 26, 90, 18, 4, TFT_BLACK);
+    gfx.drawRoundRect(4, 26, 90, 18, 4, TFT_DARKCYAN);
     gfx.setTextSize(1);
     gfx.setTextColor(TFT_CYAN, TFT_BLACK);
-    gfx.setCursor(9, 31);
-    gfx.printf("%s Z:%d",
-               _state->mapLayer == MapLayer::TOPO ? "TOPO" :
-               (_state->mapLayer == MapLayer::CUSTOM ? "THUN" : "OSM"),
-               _mapZoom);
+    gfx.setTextDatum(MC_DATUM);
+    char lyrHud[16];
+    snprintf(lyrHud, sizeof(lyrHud), "%s Z:%d",
+             _maps->getLayerShortName(_state->mapLayer), _mapZoom);
+    gfx.drawString(lyrHud, 49, 35);
+
+    // Capsula central: filtro global de estaciones (tocar o tecla F)
+    size_t fltCount = getFilteredStationCount();
+    bool fltActive = (_stationFilter != StationFilter::ALL);
+    uint16_t fltBg = fltActive ? 0x0210 : TFT_BLACK;
+    uint16_t fltBorder = fltActive ? TFT_YELLOW : TFT_DARKGREY;
+    uint16_t fltFg = fltActive ? TFT_YELLOW : TFT_LIGHTGREY;
+    gfx.fillRoundRect(98, 26, 86, 18, 4, fltBg);
+    gfx.drawRoundRect(98, 26, 86, 18, 4, fltBorder);
+    gfx.setTextColor(fltFg, fltBg);
+    char fltHud[18];
+    if (fltActive) {
+        snprintf(fltHud, sizeof(fltHud), "%s:%u", getStationFilterShortName(), (unsigned)fltCount);
+    } else {
+        snprintf(fltHud, sizeof(fltHud), "F:TODAS");
+    }
+    gfx.drawString(fltHud, 141, 35);
+    gfx.setTextDatum(TL_DATUM);
 
     gfx.fillRect(188, 26, 128, 14, TFT_BLACK);
     gfx.setTextColor(TFT_WHITE, TFT_BLACK);
     gfx.setCursor(192, 29);
-    gfx.print("L:Capa | Esp:GPS");
+    gfx.print("L:Cpa F:Flt E:GPS");
 
     if (_state->hasTarget) {
         char tgtDist[12];
@@ -213,6 +248,11 @@ void UIManager::drawTacticalMapView(TFT_eSprite& gfx) {
         StationInfo st{};
         if (!_store->getStation(i, st)) continue;
 
+        bool isSel = (strcasecmp(_selectedMapCallsign, st.callsign) == 0);
+        bool isTgt = (_state->hasTarget && strcasecmp(_state->targetCallsign, st.callsign) == 0);
+        // El Target activo siempre se muestra en el mapa, aunque no pase el filtro global
+        if (!isTgt && !matchesStationFilter(st)) continue;
+
         int64_t stGx = (int64_t)floor((st.lon + 180.0) / 360.0 * totalPx);
         double stLatRad = radians(st.lat);
         int64_t stGy = (int64_t)floor((1.0 - asinh(tan(stLatRad)) / M_PI) / 2.0 * totalPx);
@@ -221,16 +261,18 @@ void UIManager::drawTacticalMapView(TFT_eSprite& gfx) {
         int sy = 24 + (int)(stGy - viewGy0);
 
         if (sx >= 6 && sx <= 314 && sy >= 30 && sy <= 196) {
+            int pinSlot = -1;
             if (_visiblePinCount < 24) {
-                _visiblePins[_visiblePinCount].sx = sx;
-                _visiblePins[_visiblePinCount].sy = sy;
-                strncpy(_visiblePins[_visiblePinCount].callsign, st.callsign, 11);
-                _visiblePins[_visiblePinCount].callsign[11] = '\0';
-                _visiblePinCount++;
+                pinSlot = _visiblePinCount++;
+            } else if (isTgt) {
+                pinSlot = 23; // Garantiza que el Target siempre sea tocable
             }
-
-            bool isSel = (strcasecmp(_selectedMapCallsign, st.callsign) == 0);
-            bool isTgt = (_state->hasTarget && strcasecmp(_state->targetCallsign, st.callsign) == 0);
+            if (pinSlot >= 0) {
+                _visiblePins[pinSlot].sx = sx;
+                _visiblePins[pinSlot].sy = sy;
+                strncpy(_visiblePins[pinSlot].callsign, st.callsign, 11);
+                _visiblePins[pinSlot].callsign[11] = '\0';
+            }
             uint16_t pinCol = isTgt ? TFT_RED : (st.isObject ? TFT_MAGENTA : (st.canMessage ? TFT_GREEN : TFT_BLUE));
             gfx.fillCircle(sx, sy, (isSel || isTgt) ? 6 : 4, pinCol);
             gfx.drawCircle(sx, sy, (isSel || isTgt) ? 8 : 5, isTgt ? TFT_RED : (isSel ? TFT_YELLOW : TFT_WHITE));
@@ -266,14 +308,19 @@ void UIManager::drawTacticalMapView(TFT_eSprite& gfx) {
             gfx.setCursor(16, 151);
             gfx.printf("%.46s", det.comment[0] ? det.comment : "Sin comentario");
 
-            gfx.fillRoundRect(16, 174, 90, 22, 4, 0x03E0);
+            uint16_t chatBg = det.canMessage ? 0x03E0 : 0x2104;
+            uint16_t chatFg = det.canMessage ? TFT_WHITE : TFT_DARKGREY;
+            gfx.fillRoundRect(16, 174, 90, 22, 4, chatBg);
+            if (!det.canMessage) gfx.drawRoundRect(16, 174, 90, 22, 4, 0x4208);
             gfx.fillRoundRect(115, 174, 90, 22, 4, TFT_DARKCYAN);
             gfx.fillRoundRect(214, 174, 90, 22, 4, TFT_MAROON);
 
             gfx.setTextDatum(MC_DATUM);
-            gfx.setTextColor(TFT_WHITE);
-            gfx.drawString("CHAT", 61, 185);
+            gfx.setTextColor(chatFg, chatBg);
+            gfx.drawString(det.canMessage ? "CHAT" : "SIN MSG", 61, 185);
+            gfx.setTextColor(TFT_WHITE, TFT_DARKCYAN);
             gfx.drawString("TARGET", 160, 185);
+            gfx.setTextColor(TFT_WHITE, TFT_MAROON);
             gfx.drawString("CERRAR", 259, 185);
             gfx.setTextDatum(TL_DATUM);
         }

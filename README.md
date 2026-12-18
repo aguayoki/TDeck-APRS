@@ -1,6 +1,6 @@
 # CA3EAP T-Deck — Firmware APRS Híbrido (LoRa UHF + APRS-IS)
 
-Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 LoRa UHF, GPS, pantalla táctil, trackball y teclado QWERTY) acompañado de un **Estudio Web todo-en-uno** para flasheo por USB-C, configuración del equipo y descarga de mapas offline.
+Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 LoRa UHF, GPS, pantalla táctil, trackball y teclado QWERTY) acompañado de un **Estudio Web todo-en-uno** para flasheo por USB-C, configuración del equipo, gestión de capas (`/maps/layers.json`) y precarga/auditoría de mapas offline.
 
 - **Versión actual:** `v0.1.0-beta.4`
 - **Estudio Web (Flasheo USB-C + Config + Mapas SD):** [https://aguayoki.github.io/TDeck-APRS/](https://aguayoki.github.io/TDeck-APRS/)
@@ -24,15 +24,16 @@ Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 L
 
 ### Paso 2: Configurar el Equipo y Preparar Mapas Offline en la MicroSD
 1. Inserta la tarjeta MicroSD (FAT32) en tu computador.
-2. En **[https://aguayoki.github.io/TDeck-APRS/](https://aguayoki.github.io/TDeck-APRS/)**, pulsa **Seleccionar Carpeta Raíz MicroSD** y otorga permisos de lectura/escritura.
+2. En **[https://aguayoki.github.io/TDeck-APRS/](https://aguayoki.github.io/TDeck-APRS/)**, pulsa **Seleccionar Carpeta Raiz MicroSD** y otorga permisos de lectura/escritura.
 3. En la pestaña **1. Equipo**, completa:
    - **Indicativo / SSID Base** (ej. `CA3EAP-7`; el *Passcode* APRS-IS se calcula automáticamente).
    - **Frecuencia LoRa UHF** (`433.775 MHz Chile/EU` por defecto) y **Potencia TX** (`10 dBm Eco` recomendada para ahorrar batería).
    - **Ubicación Base:** ingresa tu **Grid Maidenhead** de 6 caracteres (ej. `FF46qn`) o haz doble clic sobre tu punto en el mapa interactivo.
    - **Baudrate GPS:** `Auto (9600 / 38400)` por defecto, o fijo si deseas saltar la detección inicial.
-   - **Redes Wi-Fi** (hasta 3 perfiles) y **API Key de Thunderforest** *(opcional, habilita variantes adicionales de mapa)*.
-4. Pulsa **Onboarding Rápido: Config + Pack Mapa 5km (Z10-Z13)**. Esto guarda `/config/tdeck.json` y descarga las teselas iniciales en formato nativo `RGB565` para usar el mapa sin depender de Wi-Fi.
-5. Inserta la MicroSD en el T-Deck y enciéndelo: el firmware importará `/config/tdeck.json` a su memoria NVS automáticamente.
+   - **Redes Wi-Fi** (hasta 3 perfiles) y **API Key gratuita de Thunderforest** *(recomendada como motor principal para precargar mapas offline especializados en la MicroSD)*.
+4. En la pestaña **2. Mapas SD**, elige qué capas estarán activas en el ciclo del T-Deck (`/maps/layers.json`, con autoguardado al marcar cada casilla) y, si lo deseas, activa el **cambio automático según modo operativo** (ej. `CAMINAR → OUTD`, `BICICLETA → CYCL`, `CONDUCIR → TRNS`, `EST. FIJA → OSM`).
+5. Pulsa **Onboarding Rapido: Config + Pack Mapa 5km (Z10-Z13)** *(en `1. Equipo`)* para guardar `/config/tdeck.json`, `/maps/layers.json` (y `/maps/apikey.txt` si ingresaste clave) y bajar el pack inicial de 5 km en formato nativo `RGB565` usando **Thunderforest Atlas** (o tu primera capa Thunderforest habilitada) si tienes API Key, o **OpenTopoMap** (`topo`) si no la ingresaste. **`/maps/osm` solo se descarga automáticamente desde el T-Deck por Wi-Fi.**
+6. Inserta la MicroSD en el T-Deck y enciéndelo: el firmware importará `/config/tdeck.json` a su memoria NVS y cargará `/maps/layers.json` automáticamente.
 
 *(Si enciendes el T-Deck sin MicroSD, puedes configurar indicativo, ubicación, frecuencia, baudrate GPS y escanear redes Wi-Fi directamente desde **Menú → Configuración**).*
 
@@ -45,7 +46,7 @@ La barra superior mantiene la **hora local centrada** y agrupa el indicador GPS 
 | Modo | Gestión de energía | Balizas periódicas | Mensajes y ACKs |
 | :--- | :--- | :--- | :--- |
 | **SOLO RF** | Despierta LoRa y **apaga Wi-Fi** (mínimo ruido y mayor autonomía). | Solo LoRa UHF con el path configurado (`WIDE1-1` por defecto). | Solo LoRa UHF (`ack` por RF con `WIDE1-1`). |
-| **HÍBRIDO** *(Enrutamiento Asimétrico)* | LoRa activo en escucha + Wi-Fi encendido. | Solo **APRS-IS** si hay conexión; respaldo automático por **RF** si cae internet. | Bots/internet solo por **IS**; vecinos escuchados por RF (o que enviaron mensaje por RF en los últimos **60 min**) por **RF + IS**. `ack` siempre por el canal de entrada. |
+| **HÍBRIDO** *(Enrutamiento Asimétrico)* | LoRa activo en escucha + Wi-Fi encendido. | Solo **APRS-IS** si hay conexión; respaldo automático por **RF** si cae internet o falla el socket IS. | Bots/internet solo por **IS**; vecinos escuchados por RF (o que enviaron mensaje por RF en los últimos **60 min**) por **RF + IS**, con respaldo automático por RF si falla IS. `ack` siempre por el canal de entrada. |
 | **APRS-IS** | Wi-Fi encendido. Respeta si dejas LoRa en `SLEEP` manualmente (útil sin antena UHF). | Solo TCP/APRS-IS (`,TCPIP*`). | Solo TCP/APRS-IS (`,TCPIP*`). |
 
 ### Colores e Indicadores de la Cápsula de Transporte
@@ -72,18 +73,63 @@ La barra superior mantiene la **hora local centrada** y agrupa el indicador GPS 
 
 ---
 
-## Mapa Táctico Offline y Colores de Puntos
+## Mapa Táctico Offline y Capas (`/maps/layers.json`)
 
-Renderizado acelerado desde PSRAM (`320×240`) con soporte para capas `/maps/osm`, `/maps/topo` y `/maps/custom` y descarga automática bajo demanda por Wi-Fi.
+Renderizado acelerado desde PSRAM (`320×240`) con **caché `3×2`** (`6` slots en PSRAM; cubre los `320×180 px` útiles sin franjas laterales en cualquier desplazamiento) y un vocabulario controlado de **7 capas PNG `256×256`**, cada una en su propia carpeta dentro de la MicroSD:
+
+| ID (`layers.json`) | HUD | Carpeta SD | Proveedor | API Key | Precarga offline recomendada |
+| :--- | :--- | :--- | :--- | :---: | :--- |
+| `osm` | `OSM` | `/maps/osm` | OpenStreetMap clásico | No | **Solo descarga automática desde el T-Deck por Wi-Fi** |
+| `topo` | `TOPO` | `/maps/topo` | OpenTopoMap | No | T-Deck, Estudio Web o CLI (`1` hilo, pausa `>= 0.5 s`) |
+| `tf_outdoors` | `OUTD` | `/maps/tf_outdoors` | Thunderforest Outdoors | Sí | **Recomendada** (senderos / curvas, ideal Caminar) |
+| `tf_atlas` | `ATLS` | `/maps/tf_atlas` | Thunderforest Atlas | Sí | **Recomendada** (urbano / calles, alternativa a OSM) |
+| `tf_cycle` | `CYCL` | `/maps/tf_cycle` | Thunderforest OpenCycleMap | Sí | **Recomendada** (ciclovías / rutas, ideal Bicicleta) |
+| `tf_transport` | `TRNS` | `/maps/tf_transport` | Thunderforest Transport | Sí | **Recomendada** (vial / transporte, ideal Conducir) |
+| `tf_landscape` | `LAND` | `/maps/tf_landscape` | Thunderforest Landscape | Sí | **Recomendada** (relieve limpio) |
+
+> **Recomendación para mapas descargados en SD:** usa **Thunderforest** como motor principal (API Key gratuita de `thunderforest.com`, guardada en `/config/tdeck.json` y `/maps/apikey.txt`). Además de permitir descargas rápidas y consistentes desde el Estudio Web o el script CLI, ofrece estilos especializados según el modo operativo (`autoByMode` en `/maps/layers.json`).
+>
+> **Sobre OpenStreetMap clásico (`/maps/osm`):** por la política de uso de los servidores voluntarios de `tile.openstreetmap.org`, las descargas offline desde navegador y scripts externos están bloqueadas y devuelven la imagen `"403 Access blocked"` incluso con código HTTP `200`. Por eso, `/maps/osm` **solo se descarga automáticamente desde el T-Deck por Wi-Fi** (con verificación de cabecera `X-Blocked`, detección visual anti-403 sobre `RGB565` y enfriamiento de `10 min` en `MapManager.cpp`).
+
+*(Si no existe `/maps/layers.json`, el firmware usa por defecto `osm`, `topo` y `tf_outdoors` para mantener compatibilidad con instalaciones previas).*
+
+### Estudio Web (`tools/sd_preparer.html`)
+Abre `tools/sd_preparer.html` en **Google Chrome, Brave o Edge** para:
+- Configurar `/config/tdeck.json` y gestionar las capas activas del T-Deck en `/maps/layers.json` (con autoguardado al modificar casillas, estado de sincronización y asignación opcional por modo operativo).
+- Precargar en lote teselas faltantes de **Thunderforest** y **OpenTopoMap** (`Bajar Capa Actual` / `Bajar Faltantes de Todas las Capas Activas`), con corte automático ante `HTTP 403`, `429`, `X-Blocked` o 5 errores consecutivos.
+- Visualizar y vaciar carpetas *legacy* (`/maps/custom`) si existen de versiones anteriores.
+- Omitir descargas web hacia `/maps/osm` (con casilla opcional de **vista previa referencial** para evitar carteles `403` al navegar el mapa desde archivos locales `file://`).
+- Ejecutar **`Auditar 403/Corruptas`** desde el inventario MicroSD para detectar y eliminar avisos `"403 Access blocked"` en `/maps/osm`, archivos `.rgb565` truncados (`!= 131072 B`) y temporales `.tmp` huérfanos.
+
+### Utilidad CLI Avanzada (`tools/fetch_tiles.py`)
+Herramienta opcional de línea de comandos para usuarios avanzados que prefieren descargas más rápidas o automatizadas por Grid Maidenhead/coordenadas sin depender del navegador (solo requiere `pip install pillow`):
+- **Descargas soportadas:** únicamente capas **Thunderforest** (`--workers 1..4` para mayor velocidad; lee automáticamente `<SD>/maps/apikey.txt`, `--api-key` o `THUNDERFOREST_API_KEY`) y **OpenTopoMap** (`topo`, forzada a `1` hilo y pausa mínima de `0.5 s`, `1.0 s` por defecto). **No descarga `osm`.**
+- **Auditoría y limpieza de `/maps/osm`:** detecta y elimina teselas `"403 Access blocked"`, archivos `.rgb565` truncados y temporales `.tmp`. Incluye `--probe` para inspeccionar cabeceras y `SHA-256` de una sola tesela sin escribir en disco.
+
+```bash
+# Auditar y limpiar teselas OSM 403, corruptas o .tmp ya guardadas en la MicroSD
+python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer osm --scan-blocked
+python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer osm --clean-blocked
+
+# Descarga rápida multicapa Thunderforest (hasta 4 hilos)
+python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer tf_atlas,tf_outdoors,tf_cycle \
+  --grid FF46qn --radius 10 --zmin 10 --zmax 14 --workers 4
+
+# Precarga OpenTopoMap (forzada a 1 hilo, pausa 1.0 s)
+python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
+  --grid FF46qn --radius 5 --zmin 10 --zmax 13
+```
+
+### Colores de Puntos en el Mapa
 
 | Elemento | Relleno | Borde / detalle | Etiqueta | Significado |
 | :--- | :--- | :--- | :--- | :--- |
 | **Tu posición** | Rojo | Blanco + flecha azul celeste | — | Tu ubicación actual (GPS o manual) y rumbo. |
-| **Target activo** | Rojo | Rojo (tamaño mayor) | Texto blanco en fondo rojo | Estación fijada como destino (flecha roja superior). |
+| **Target activo** | Rojo | Rojo (tamaño mayor) | Texto blanco en fondo rojo | Estación fijada como destino (flecha roja superior; **siempre visible y tocable** aunque el filtro global esté activo). |
 | **Objeto APRS** | Magenta | Blanco *(amarillo si seleccionado)* | Negro en fondo blanco/amarillo | Objeto APRS (`;`). |
 | **Con mensajería** | Verde | Blanco *(amarillo si seleccionado)* | Negro en fondo blanco/amarillo | Estación que admite mensajes APRS (`=` / `@`). |
 | **Otras estaciones** | Azul | Blanco *(amarillo si seleccionado)* | Negro en fondo blanco/amarillo | Balizas estándar, WX sin mensajería, etc. |
-| **Selección activa** | Conserva el relleno | Amarillo (tamaño mayor) | Negro en fondo amarillo | Estación seleccionada (abre tarjeta inferior con `CHAT`, `TARGET`, `CERRAR`). |
+| **Selección activa** | Conserva el relleno | Amarillo (tamaño mayor) | Negro en fondo amarillo | Estación seleccionada (abre tarjeta inferior con `CHAT` o `SIN MSG` deshabilitado si `!canMessage`, `TARGET`, `CERRAR`). |
 
 - **Prioridad de color del punto:** `Target (rojo) → Objeto (magenta) → Mensajería (verde) → Otras (azul)`.
 - **Origen `[RF]` / `[IS]` y tipo `WX`:** el color del pin no distingue `RF` vs `IS` ni `WX`; al tocar un punto, la tarjeta inferior muestra `[IS]` o `[RF]`, `/OBJ` si aplica, distancia, rumbo y el comentario decodificado.
@@ -92,11 +138,14 @@ Renderizado acelerado desde PSRAM (`320×240`) con soporte para capas `/maps/osm
 
 ## Características Principales
 
-- **4 Modos Operativos** *(con opción de **SSID automático** `-7` a `-10` por modo)*:
+- **4 Modos Operativos** *(con opción de **SSID automático** `-7` a `-10` por modo y capa de mapa automática opcional vía `autoByMode`)*:
   - `CAMINAR`: Compás magnético/GPS y balizas peatonales.
   - `BICICLETA`: Alternancia entre compás y velocímetro.
   - `CONDUCIR`: Velocímetro digital de alto contraste y rumbo cardinal.
-  - `EST. FIJA`: Reloj UTC/Local, registro rápido de inicio de QSO y telemetría meteorológica local (`APRS Wx`).
+  - `EST. FIJA`: Reloj UTC/Local, registro rápido de inicio de QSO y telemetría meteorológica local (`APRS Wx`, independiente del filtro global de estaciones).
+- **Filtro Global de Estaciones (`TODAS`, `RF`, `IS`, `MSG`, `OBJ`, `WX`):**
+  - Estado único compartido entre **Portada**, **Lista de Estaciones** y **Mapa Táctico** (tecla **`F`**, cápsula `F:...` o botón `FILTRO`).
+  - Muestra aviso claro cuando un filtro devuelve `0` estaciones, mantiene el **`Target`** siempre visible y tocable en el mapa y no afecta la tarjeta **Clima APRS (`WX`)** en `EST. FIJA`.
 - **Radio LoRa SX1262 Optimizada (`433.775 MHz`, `BW 125 kHz`, `SF12`, `CR 4/5`, `SW 0x12`):**
   - Activación de `RxBoostedGainMode`, switch de antena `DIO2`, límite de corriente `140 mA` y gestión segura de interrupciones `DIO1` sobre el bus SPI compartido.
   - Decodificación de posiciones **sin compresión**, **comprimidas Base-91**, **objetos** (`;`), estaciones **`WX`** y **tráfico de terceros (`DTI '}'`)** retransmitido por iGates LoRa.
@@ -105,13 +154,14 @@ Renderizado acelerado desde PSRAM (`320×240`) con soporte para capas `/maps/osm
   - **Móviles, fijas y limpieza:** convierte altitud `/A=` y Base-91 a metros, rumbo/velocidad (`ccc/sss` en nudos y Base-91) a `km/h` + cardinal, `PHG`/`RNG` a formato compacto, elimina extensiones DAO (`!wXX!`/`!Wdd!`) y sustituye bloques de telemetría Base-91 (`|...|`) aislados por `[TLM]`.
   - **Monitor RF intacto:** las tramas crudas originales se siguen registrando sin alterar en `DebugLog`.
 - **GPS Multi-Revisión (`9600` / `38400 bps`):** Auto-detección con ventana extendida de **6 segundos** por velocidad y limpieza de búfer RX (compatible tanto con lotes anteriores como con T-Deck Plus recientes que operan a `38400 bps`), además de selección fija en Configuración.
-- **Mensajería APRS Estándar con Confirmación (`ACK`/`REJ`):** Tramas con doble dos puntos (`::DEST     :texto{seq`), coincidencia exacta de identificador en ACKs, bandeja persistente en MicroSD (`/messages/`) y acceso directo a bots (`CA2RXU-15`, `CA3EAP-12`, `SMSGTE`, `WXBOT`, `WHO-IS`, `ANSRVR`).
+- **Mensajería APRS Estándar con Confirmación (`ACK`/`REJ`):** Tramas con doble dos puntos (`::DEST     :texto{seq`), validación de remitente/destinatario y secuencia en `ACK`/`REJ`, bandeja persistente en MicroSD (`/msgs/history.tsv` con escritura atómica `.tmp` + `rename`), acceso directo a bots (`CA2RXU-15`, `CA3EAP-12`, `SMSGTE`, `WXBOT`, `WHO-IS`, `ANSRVR`) y bloqueo contextual **`SIN MSG`** para estaciones con `!canMessage`.
+- **Estabilidad de Red y MicroSD Multi-Núcleo:** Acceso a `aprsClient` serializado entre Core 0 y Core 1 con `s_netMutex`, lectura byte a byte no bloqueante (`256 B`), cierre automático ante fallos de socket, guard de heap interno libre (`45 KB`) antes de TLS, cooldowns anti-tormenta HTTPS, escrituras atómicas `.tmp` en `MapManager`/`ConfigManager`/`MessageStore`, exportación bufferizada (`512 B`) en `ViewDebug` y guards `SD.exists()` antes de operaciones `SD.remove()`/`SD.open(..., FILE_READ)`.
 - **Monitor RF / Debug Integrado (`Menú → 6. Monitor RF` o tecla `D`):**
   - Terminal en pantalla con versión `FW v0.1.0-beta.4`, códigos de inicialización SX1262 (`L:` / `B:`), último `RSSI`/`SNR` válido (y detalle de `dBm`/`SNR` en errores CRC `ERR -7`), contadores `RX`/`E`/`TX`/`IS`/`G`/`N`, filtros (`TODO`, `RF`, `IS`, `GPS`, `ERR`), pausa y espejo por USB-C Serial (`115200 bps`).
   - Exportación instantánea del log a **`/debug/dbg_XXXX.txt`** en la MicroSD (`LOG -> SD` o tecla `S`).
 - **Configuración Segura (Anti-cambios Accidentales):** En **Menú → `4. Configuracion`**, deslizar el trackball izquierda/derecha no altera valores mientras recorres la lista. Para modificar un texto, selector o ejecutar una acción, pulsa **`Click`**, **`Enter`** o **`EDITAR`**; los selectores se bloquean en cian oscuro (`< valor >`), se ajustan con `<`/`>`, trackball izquierda/derecha o teclas `-`/`+`, y se guardan una sola vez con **`OK`/`Click`/`Enter`**.
 - **Despertar y Bloqueo Robustos:** Reintento automático del comando `DISPON` (`0x29`) si el bus SPI está ocupado (p. ej. descargando teselas), y consumo limpio de la tecla o clic de trackball usado para despertar para evitar pulsaciones o caracteres accidentales en chats.
-- **Sincronización Bidireccional (`NVS ↔ /config/tdeck.json`):** Cualquier ajuste realizado en el T-Deck se respalda en la SD y puede editarse nuevamente desde la web.
+- **Sincronización Bidireccional (`NVS ↔ /config/tdeck.json`):** Cualquier ajuste realizado en el T-Deck se respalda en la SD y puede editarse nuevamente desde la web. Al usar **`Sincronizar SD`** en Configuración también se recarga `/maps/layers.json`.
 - **Compatibilidad Táctil GT911 Multi-Revisión:** Autodetección de dirección I2C (`0x5D` / `0x14`), reintento automático si el controlador tarda en responder, limpieza condicional del registro `0x814E` y escaneo diagnóstico I2C + `TOUCH_INT` (lectura pasiva) en el Monitor RF.
 
 ---
@@ -121,6 +171,7 @@ Renderizado acelerado desde PSRAM (`320×240`) con soporte para capas `/maps/osm
 | Acción | Control / Tecla | Descripción |
 | :--- | :--- | :--- |
 | **Cambiar Transporte** | **Tocar cápsula superior** / **`W`** | Cicla `SOLO RF` → `HIBRIDO` → `APRS-IS` (fuera del chat). |
+| **Filtro Global de Estaciones** | **`F`** / **Cápsula `F:...`** / **`FILTRO`** | Cicla `TODAS`, `RF`, `IS`, `MSG`, `OBJ`, `WX` en Portada, Lista y Mapa (en Lista también con TB Izq/Der). |
 | **Bloquear / Desbloquear** | **Clic Trackball (`1.5 s`)** | Bloquea pantalla táctil, teclado y trackball; muestra candado naranja arriba. |
 | **Monitor RF (Debug)** | **`D`** / **Menú → `6. Monitor RF`** | Abre terminal de radio/IS/GPS (fuera del chat). |
 | **Capturar Pantalla** | **`P`** | Guarda captura `320×240` en `/screenshots/scr_XXXX.bmp` en la MicroSD. |
@@ -131,7 +182,7 @@ Renderizado acelerado desde PSRAM (`320×240`) con soporte para capas `/maps/osm
 | **Apagar Pantalla** | **`Z`** | Pone el panel TFT en reposo manteniendo activas las radios. |
 | **Navegación Rápida** | **`1`–`5`** / **`H` `L` `C` `M` `S`** | Cambia entre Portada, Estaciones, Chats, Mapa Táctico y Menú *(en chat, `1`–`5` solo con borrador vacío)*. |
 | **Controles en Chat** | **`@`/`Tab`**, **`Enter`**, **`ESC`** | Editar destinatario, enviar mensaje y volver a la bandeja. |
-| **Controles en Mapa** | **`+`/`-`**, **`L`**, **`Espacio`** | Zoom in/out, cambiar capa (`OSM`/`TOPO`/`THUN`) y recentrar en GPS. |
+| **Controles en Mapa** | **`I`/`O`** o **`+`/`-`**, **`L`**, **`F`**, **`Espacio`/`0`** | Zoom in/out, ciclar capas habilitadas en `/maps/layers.json`, ciclar filtro global y recentrar en GPS. |
 | **Controles en Config.** | **`Click`/`EDITAR`**, **`<`/`>`** o **`-`/`+`**, **`OK`** | Desbloquea un selector o campo para editarlo sin cambios accidentales al navegar. |
 | **Controles en Monitor RF** | **TB Arr/Abj**, **`F`/Izq-Der**, **`Espacio`**, **`C`**, **`S`**, **`ESC`/`D`** | Scroll, cambiar filtro, pausar/reanudar, limpiar, guardar log en SD y salir. |
 
@@ -147,17 +198,18 @@ Renderizado acelerado desde PSRAM (`320×240`) con soporte para capas `/maps/osm
 │   ├── defaults.h              # Versión (FW_VERSION), LoRa SF12 y paths RF por defecto
 │   ├── pin_config.h            # Mapa de pines hardware LilyGO T-Deck Plus
 │   ├── custom_characters.h     # Iconografía de símbolos APRS 16x14
-│   └── types.h                 # Estructuras globales de estado, estaciones y mensajes
+│   └── types.h                 # Estructuras globales de estado, capas (MapLayer), estaciones y mensajes
 ├── scripts/
 │   └── merge_bin.py            # Script post-build PlatformIO para generar imagen 0x0
 ├── src/
-│   ├── main.cpp                # Inicialización, tareas FreeRTOS (Core 0/1) y bucle GPS
-│   ├── core/                   # ConfigManager, MessageStore, AudioManager y DebugLog
-│   ├── maps/                   # MapManager (lectura RGB565 y descarga HTTP de teselas)
-│   ├── radio/                  # TransportManager (SX1262 RadioLib, parser WX/APRS y APRS-IS)
-│   └── ui/                     # Interfaz modular (UIManager, UIInput y 6 vistas incl. ViewDebug)
+│   ├── main.cpp                # Inicialización, tareas FreeRTOS (Core 0/1, prefetch 3x2) y bucle GPS
+│   ├── core/                   # ConfigManager, MessageStore (/msgs/history.tsv), AudioManager y DebugLog
+│   ├── maps/                   # MapManager (layers.json, escritura atómica RGB565 y filtro anti-403 OSM)
+│   ├── radio/                  # TransportManager (SX1262 RadioLib, s_netMutex APRS-IS y parser WX/APRS)
+│   └── ui/                     # Interfaz modular (UIManager caché 3x2, UIInput y 6 vistas incl. ViewDebug)
 └── tools/
-    └── sd_preparer.html        # Estudio Web todo-en-uno (Config + Mapas + Web Serial)
+    ├── sd_preparer.html        # Estudio Web (Config + Capas layers.json + Mapas + Auditor 403 + Web Serial)
+    └── fetch_tiles.py          # CLI avanzada opcional (TF paralelo, topo 1 hilo y limpieza OSM 403/corruptas)
 ```
 
 ---
@@ -167,7 +219,7 @@ Renderizado acelerado desde PSRAM (`320×240`) con soporte para capas `/maps/osm
 Si deseas modificar el firmware localmente con **PlatformIO**:
 
 ```bash
-git clone [https://github.com/aguayoki/TDeck-APRS.git](https://github.com/aguayoki/TDeck-APRS.git)
+git clone https://github.com/aguayoki/TDeck-APRS.git
 cd TDeck-APRS
 pio run
 ```

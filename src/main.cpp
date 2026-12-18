@@ -159,13 +159,22 @@ void networkAndMapTask(void* pvParameters) {
 
             int baseTx = (int)(gx0 >> 8);
             int baseTy = (int)(gy0 >> 8);
+            // Cubre las 3 columnas cuando (gx0 & 255) > 192, igual que drawTacticalMapView()
+            int endTx = (int)((gx0 + 319) >> 8);
+            int endTy = (int)((gy0 + 179) >> 8);
+            int maxTile = (1 << z) - 1;
 
-            for (int dy = 0; dy < 2; dy++) {
-                for (int dx = 0; dx < 2; dx++) {
-                    if (mapMgr.prefetchTileToSd(sysState.mapLayer, z, baseTx + dx, baseTy + dy, sysState.mapApiKey)) {
+            MapLayer reqLayer = sysState.mapLayer;
+            for (int ty = baseTy; ty <= endTy; ty++) {
+                if (sysState.mapLayer != reqLayer || sysState.mapZoom != z) break;
+                if (ty < 0 || ty > maxTile) continue;
+                for (int tx = baseTx; tx <= endTx; tx++) {
+                    if (sysState.mapLayer != reqLayer || sysState.mapZoom != z) break;
+                    if (tx < 0 || tx > maxTile) continue;
+                    if (mapMgr.prefetchTileToSd(reqLayer, z, tx, ty, sysState.mapApiKey)) {
                         sysState.mapTileUpdated = true;
                     }
-                    vTaskDelay(pdMS_TO_TICKS(30));
+                    vTaskDelay(pdMS_TO_TICKS(250));
                 }
             }
         }
@@ -177,11 +186,12 @@ void networkAndMapTask(void* pvParameters) {
             double lon = sysState.hasValidPosition ? sysState.lon : sysState.manualLon;
             int cx, cy;
             mapMgr.latLonToTile(lat, lon, 14, cx, cy);
+            MapLayer bgLayer = sysState.mapLayer;
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dx = -1; dx <= 1; dx++) {
-                    if (sysState.mapNeedsFetch) break;
-                    mapMgr.prefetchTileToSd(sysState.mapLayer, 14, cx + dx, cy + dy, sysState.mapApiKey);
-                    vTaskDelay(pdMS_TO_TICKS(80));
+                    if (sysState.mapNeedsFetch || sysState.mapLayer != bgLayer) break;
+                    mapMgr.prefetchTileToSd(bgLayer, 14, cx + dx, cy + dy, sysState.mapApiKey);
+                    vTaskDelay(pdMS_TO_TICKS(400));
                 }
             }
         }
@@ -258,6 +268,11 @@ void setup() {
 
     msgStore.bindSd(spiMutex, sysState.sdMounted);
     mapMgr.begin(spiMutex);
+    mapMgr.loadLayersConfig(sysState.sdMounted);
+    if (mapMgr.isAutoLayerByMode()) {
+        sysState.mapLayer = mapMgr.getLayerForMode(sysState.operatingMode, sysState.mapLayer);
+    }
+    sysState.mapLayer = mapMgr.ensureValidLayer(sysState.mapLayer);
 
     uiMgr.drawBootStatus(sysState.sdMounted ? "MicroSD y config sincronizadas" : "Sin MicroSD (modo NVS/RAM)",
                          70, sysState.sdMounted ? TFT_GREEN : TFT_YELLOW);
@@ -275,7 +290,7 @@ void setup() {
     xTaskCreatePinnedToCore(
         networkAndMapTask,
         "NetMapTask",
-        12288,
+        16384,
         nullptr,
         1,
         nullptr,
@@ -290,6 +305,7 @@ void loop() {
     static uint32_t lastGpsNvsSaveMs = 0;
     static bool gpsFixLogged = false;
     static uint32_t lastBaudSwitchMs = millis();
+    static OperatingMode prevOpMode = sysState.operatingMode;
 
     while (Serial1.available() > 0) {
         char c = (char)Serial1.read();
@@ -404,6 +420,17 @@ void loop() {
     if (sysState.ackJustReceived) {
         sysState.ackJustReceived = false;
         audioMgr.play(TonePattern::MSG_ACK);
+    }
+
+    if (sysState.operatingMode != prevOpMode) {
+        prevOpMode = sysState.operatingMode;
+        if (mapMgr.isAutoLayerByMode()) {
+            MapLayer targetLyr = mapMgr.getLayerForMode(sysState.operatingMode, sysState.mapLayer);
+            if (targetLyr != sysState.mapLayer) {
+                sysState.mapLayer = targetLyr;
+                DebugLog::logf(DebugCat::SYS, false, "Mapa auto -> %s", mapMgr.getLayerShortName(targetLyr));
+            }
+        }
     }
 
     uiMgr.update();

@@ -54,7 +54,7 @@ bool UIManager::begin(SemaphoreHandle_t spiMutex, SystemState* state,
 
     drawBootStatus("Reservando memoria PSRAM...", 15, TFT_CYAN);
 
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 6; i++) {
         _tileCache[i].tx = -1;
         _tileCache[i].ty = -1;
         _tileCache[i].pixels = (uint16_t*)ps_malloc(256 * 256 * sizeof(uint16_t));
@@ -316,6 +316,14 @@ void UIManager::cycleOperatingMode(int delta) {
     int next = ((int)_state->operatingMode + delta + 4) % 4;
     _state->operatingMode = (OperatingMode)next;
     _config->applyOperatingMode(*_state);
+    if (_maps && _maps->isAutoLayerByMode()) {
+        MapLayer targetLyr = _maps->getLayerForMode(_state->operatingMode, _state->mapLayer);
+        if (targetLyr != _state->mapLayer) {
+            _state->mapLayer = targetLyr;
+            clearTileAndMissingCache();
+            DebugLog::logf(DebugCat::SYS, false, "Mapa auto -> %s", _maps->getLayerShortName(targetLyr));
+        }
+    }
     _config->save(*_state);
 
     char msg[32];
@@ -689,14 +697,21 @@ void UIManager::drawStationActionModal(TFT_eSprite& gfx) {
 
     for (int i = 0; i < 3; i++) {
         int bx = 16 + i * 98;
-        uint16_t col = (_stationActionOption == i) ? activeCols[i] : TFT_DARKGREY;
+        bool isChatDisabled = (i == 0 && !_modalStation.canMessage);
+        bool isFocused = (!isChatDisabled && _stationActionOption == i);
+        uint16_t col = isChatDisabled ? 0x2104 : (isFocused ? activeCols[i] : TFT_DARKGREY);
+        uint16_t txtCol = isChatDisabled ? TFT_DARKGREY : TFT_WHITE;
+        const char* lbl = isChatDisabled ? "SIN MSG" : optLabels[i];
+
         gfx.fillRoundRect(bx, 112, 92, 40, 5, col);
-        if (_stationActionOption == i) {
+        if (isFocused) {
             gfx.drawRoundRect(bx, 112, 92, 40, 5, TFT_WHITE);
+        } else if (isChatDisabled) {
+            gfx.drawRoundRect(bx, 112, 92, 40, 5, 0x4208);
         }
         gfx.setTextSize(1);
-        gfx.setTextColor(TFT_WHITE, col);
-        gfx.drawString(optLabels[i], bx + 46, 132);
+        gfx.setTextColor(txtCol, col);
+        gfx.drawString(lbl, bx + 46, 132);
     }
     gfx.setTextDatum(TL_DATUM);
 }

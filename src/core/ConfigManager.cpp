@@ -186,7 +186,8 @@ void ConfigManager::load(SystemState& state) {
     state.operatingMode    = (OperatingMode)prefs.getUChar("op_mode", (uint8_t)OperatingMode::WALK);
     state.positionMode     = (PositionMode)prefs.getUChar("pos_mode", (uint8_t)PositionMode::AUTO_PRIO);
     state.soundAlertMode   = (SoundAlertMode)prefs.getUChar("snd_al", (uint8_t)SoundAlertMode::ALL);
-    state.mapLayer         = (MapLayer)prefs.getUChar("map_lyr", (uint8_t)MapLayer::OSM);
+    uint8_t rawMapLayer    = prefs.getUChar("map_lyr", (uint8_t)MapLayer::OSM);
+    state.mapLayer         = (rawMapLayer < (uint8_t)MapLayer::COUNT) ? (MapLayer)rawMapLayer : MapLayer::OSM;
     state.loraEnabled      = prefs.getBool("lora_on", true);
     state.wifiEnabled      = prefs.getBool("wifi_on", true);
     state.smartBeaconing   = prefs.getBool("smart_bcn", true);
@@ -326,17 +327,21 @@ void ConfigManager::writeJsonEscaped(Print& out, const char* str) {
 
 bool ConfigManager::exportToSd(const SystemState& state) {
     if (!_sdMounted || !_spiMutex) return false;
-    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(300)) != pdTRUE) return false;
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(500)) != pdTRUE) return false;
 
     if (!SD.exists("/config")) {
         SD.mkdir("/config");
     }
 
     uint8_t safePath = (state.aprsPathIdx < kAprsPathCount) ? state.aprsPathIdx : DEFAULT_APRS_PATH_IDX;
+    const char* tmpPath = "/config/tdeck.json.tmp";
+    const char* dstPath = "/config/tdeck.json";
+    if (SD.exists(tmpPath)) SD.remove(tmpPath);
 
-    File f = SD.open("/config/tdeck.json", FILE_WRITE);
+    File f = SD.open(tmpPath, FILE_WRITE);
     bool ok = false;
     if (f) {
+        f.clearWriteError();
         f.println("{");
         f.println("  \"importFromWeb\": false,");
         f.print("  \"callsign\": "); writeJsonEscaped(f, state.baseCallsign); f.println(",");
@@ -367,8 +372,16 @@ bool ConfigManager::exportToSd(const SystemState& state) {
         f.print("  \"wifi3Ssid\": "); writeJsonEscaped(f, state.wifiSsids[2]); f.println(",");
         f.print("  \"wifi3Pass\": "); writeJsonEscaped(f, state.wifiPasses[2]); f.println();
         f.println("}");
+        f.flush();
+        bool writeOk = (f.getWriteError() == 0 && f.size() > 50);
         f.close();
-        ok = true;
+        if (writeOk) {
+            if (SD.exists(dstPath)) SD.remove(dstPath);
+            ok = SD.rename(tmpPath, dstPath);
+        }
+        if (!ok) {
+            if (SD.exists(tmpPath)) SD.remove(tmpPath);
+        }
     }
 
     xSemaphoreGive(_spiMutex);
@@ -442,25 +455,28 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
     String json = "";
     bool fileExists = false;
 
-    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(300)) == pdTRUE) {
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
         if (SD.exists("/config/tdeck.json")) {
             File f = SD.open("/config/tdeck.json", FILE_READ);
-            if (f) {
-                json = f.readString();
-                f.close();
+            if (f && !f.isDirectory()) {
+                while (f.available() && json.length() < 2048) {
+                    json += (char)f.read();
+                }
                 fileExists = (json.length() > 10);
             }
+            if (f) f.close();
         }
+
         // Fallback de API Key desde /maps/apikey.txt si está vacía
         if (strlen(state.mapApiKey) == 0 && SD.exists("/maps/apikey.txt")) {
             File kf = SD.open("/maps/apikey.txt", FILE_READ);
-            if (kf) {
+            if (kf && !kf.isDirectory()) {
                 String k = kf.readStringUntil('\n');
                 k.trim();
                 strncpy(state.mapApiKey, k.c_str(), sizeof(state.mapApiKey) - 1);
                 state.mapApiKey[sizeof(state.mapApiKey) - 1] = '\0';
-                kf.close();
             }
+            if (kf) kf.close();
         }
         xSemaphoreGive(_spiMutex);
     }
@@ -528,7 +544,7 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
     if (parseJsonInt(json, "screenBrightness", iVal)) state.screenBrightness = (uint8_t)constrain(iVal, 10, 100);
     if (parseJsonInt(json, "gpsBaudMode", iVal)) state.gpsBaudMode = (uint8_t)constrain(iVal, 0, 2);
     if (parseJsonInt(json, "utcOffsetHours", iVal)) state.utcOffsetHours = (int8_t)constrain(iVal, -12, 14);
-    if (parseJsonInt(json, "mapLayer", iVal)) state.mapLayer = (MapLayer)(constrain(iVal, 0, 2));
+    if (parseJsonInt(json, "mapLayer", iVal)) state.mapLayer = (MapLayer)(constrain(iVal, 0, (int)MapLayer::COUNT - 1));
 
     if (parseJsonString(json, "mapApiKey", buf, sizeof(state.mapApiKey))) {
         strncpy(state.mapApiKey, buf, sizeof(state.mapApiKey) - 1);
