@@ -324,7 +324,111 @@ bool MapManager::findLayerById(const char* id, MapLayer& outLayer) const {
     return false;
 }
 
-static bool fetchSinglePngUrl(const char* url, uint16_t* decodeBuf, const char* tag) {
+static inline bool isNearWhite565(uint16_t val) {
+    return ((val >> 11) & 0x1F) >= 30 &&
+           ((val >> 5) & 0x3F) >= 60 &&
+           (val & 0x1F) >= 30;
+}
+
+static inline bool isYellow565(uint16_t val) {
+    return ((val >> 11) & 0x1F) >= 28 &&
+           ((val >> 5) & 0x3F) >= 56 &&
+           (val & 0x1F) <= 4;
+}
+
+static inline bool isBlack565(uint16_t val) {
+    return ((val >> 11) & 0x1F) <= 3 &&
+           ((val >> 5) & 0x3F) <= 6 &&
+           (val & 0x1F) <= 3;
+}
+
+static inline uint16_t readRgb565BE(const uint8_t* raw, size_t pxIdx) {
+    size_t off = pxIdx * 2;
+    return ((uint16_t)raw[off] << 8) | (uint16_t)raw[off + 1];
+}
+
+// Detecta la imagen "403 Access blocked" de tile.openstreetmap.org incluso con HTTP 200.
+// Lee en orden Big-Endian byte a byte porque el ESP32-S3 es little-endian.
+static bool isOsmBlockedTile565(const uint16_t* decodeBuf) {
+    if (!decodeBuf) return false;
+    const uint8_t* raw = (const uint8_t*)decodeBuf;
+
+    // 1. Margenes blancos laterales (x=2,5,22,25) en toda la altura
+    static const int kSideXs[4] = {2, 5, 22, 25};
+    uint32_t marginOk = 0;
+    uint32_t marginTotal = 256 * 4;
+    for (int y = 0; y < 256; y++) {
+        size_t row = (size_t)y * 256;
+        for (int i = 0; i < 4; i++) {
+            if (isNearWhite565(readRgb565BE(raw, row + kSideXs[i]))) marginOk++;
+        }
+    }
+    if (marginOk * 100U < marginTotal * 90U) return false;
+
+    // 2. Margenes blancos superior/inferior (y=2,5,244,250) cada 4 px
+    static const int kTopBotYs[4] = {2, 5, 244, 250};
+    uint32_t tbOk = 0;
+    uint32_t tbTotal = 4 * 64;
+    for (int yi = 0; yi < 4; yi++) {
+        size_t row = (size_t)kTopBotYs[yi] * 256;
+        for (int x = 0; x < 256; x += 4) {
+            if (isNearWhite565(readRgb565BE(raw, row + x))) tbOk++;
+        }
+    }
+    if (tbOk * 100U < tbTotal * 90U) return false;
+
+    // 3. Franja diagonal amarilla/negra (x=8..19, y=8..239) con >= 8 alternancias en x=10
+    uint32_t stripeY = 0;
+    uint32_t stripeK = 0;
+    uint32_t stripeEdge = 0;
+    const uint32_t stripeTotal = 232U * 12U;
+    uint8_t transitions = 0;
+    char prevCls = 0;
+
+    for (int y = 8; y < 240; y++) {
+        size_t row = (size_t)y * 256;
+        for (int x = 8; x < 20; x++) {
+            uint16_t v = readRgb565BE(raw, row + x);
+            if (isYellow565(v)) {
+                stripeY++;
+            } else if (isBlack565(v)) {
+                stripeK++;
+            } else {
+                int r = (v >> 11) & 0x1F;
+                int g = (v >> 5) & 0x3F;
+                int b = v & 0x1F;
+                if (abs(r - (g >> 1)) <= 3 && b <= 4) stripeEdge++;
+            }
+        }
+        uint16_t vm = readRgb565BE(raw, row + 10);
+        char cls = isYellow565(vm) ? 'Y' : (isBlack565(vm) ? 'K' : 0);
+        if (cls != 0) {
+            if (prevCls != 0 && cls != prevCls) transitions++;
+            prevCls = cls;
+        }
+    }
+
+    if (stripeY * 100U < stripeTotal * 35U ||
+        stripeK * 100U < stripeTotal * 35U ||
+        (stripeY + stripeK + stripeEdge) * 100U < stripeTotal * 85U ||
+        transitions < 8) {
+        return false;
+    }
+
+    // 4. Cuerpo (x=28..255 cada 2 px) mayormente blanco (>= 65%)
+    uint32_t bodyWhite = 0;
+    const uint32_t bodyTotal = 256U * 114U;
+    for (int y = 0; y < 256; y++) {
+        size_t row = (size_t)y * 256;
+        for (int x = 28; x < 256; x += 2) {
+            if (isNearWhite565(readRgb565BE(raw, row + x))) bodyWhite++;
+        }
+    }
+    return (bodyWhite * 100U >= bodyTotal * 65U);
+}
+
+static bool fetchSinglePngUrl(const char* url, uint16_t* decodeBuf, const char* tag, bool* outBlocked) {
+    if (outBlocked) *outBlocked = false;
     // Evitar abrir sesiones TLS (mbedTLS) con heap interno critico
     uint32_t freeInt = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (freeInt < 45000U) {
@@ -348,11 +452,22 @@ static bool fetchSinglePngUrl(const char* url, uint16_t* decodeBuf, const char* 
         return false;
     }
 
+    static const char* kCollectHeaders[] = {"X-Blocked"};
+    http.collectHeaders(kCollectHeaders, 1);
+
     int httpCode = http.GET();
     if (httpCode != HTTP_CODE_OK) {
+        if (httpCode == HTTP_CODE_FORBIDDEN && outBlocked) *outBlocked = true;
         http.end();
         client.stop();
         DebugLog::logf(DebugCat::SYS, true, "Map HTTP %d %s", httpCode, tag);
+        return false;
+    }
+    if (http.hasHeader("X-Blocked")) {
+        if (outBlocked) *outBlocked = true;
+        http.end();
+        client.stop();
+        DebugLog::logf(DebugCat::SYS, true, "Map X-Blocked %s", tag);
         return false;
     }
 
@@ -532,8 +647,17 @@ bool MapManager::prefetchTileToSd(MapLayer layer, uint8_t zoom, int tileX, int t
         snprintf(url, sizeof(url), "https://tile.openstreetmap.org/%u/%d/%d.png", zoom, tileX, tileY);
     }
 
-    if (!fetchSinglePngUrl(url, _decodeBuffer, tag)) {
-        s_failCache[s_failIdx] = {layer, zoom, tileX, tileY, millis() + 30000UL};
+    bool blocked = false;
+    if (!fetchSinglePngUrl(url, _decodeBuffer, tag, &blocked)) {
+        uint32_t cooldownMs = blocked ? 600000UL : 30000UL;
+        s_failCache[s_failIdx] = {layer, zoom, tileX, tileY, millis() + cooldownMs};
+        s_failIdx = (s_failIdx + 1) & 7;
+        return false;
+    }
+
+    if (layer == MapLayer::OSM && isOsmBlockedTile565(_decodeBuffer)) {
+        DebugLog::logf(DebugCat::SYS, true, "Map OSM 403 img %s", tag);
+        s_failCache[s_failIdx] = {layer, zoom, tileX, tileY, millis() + 600000UL};
         s_failIdx = (s_failIdx + 1) & 7;
         return false;
     }

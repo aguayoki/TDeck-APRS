@@ -578,7 +578,7 @@
         <input type="text" id="cfgApiKey" placeholder="Clave gratuita de thunderforest.com" />
       </div>
       <div class="help-tip" id="cfgApiHelpTip">
-        <b>OSM</b> usa siempre <i>OpenStreetMap clasico</i> (se descarga solo desde el T-Deck por Wi-Fi, o con <code>tools/fetch_tiles.py</code> para uso personal, evitando el bloqueo 403 del navegador) y <b>TOPO</b> usa <i>OpenTopoMap</i> (ambos sin API Key). La clave de Thunderforest habilita las 5 capas PNG (<code>tf_outdoors</code>, <code>tf_atlas</code>, <code>tf_cycle</code>, <code>tf_transport</code>, <code>tf_landscape</code>) en sus propias carpetas, listas para precarga rapida desde la web.
+        <b>Recomendacion offline:</b> usa <b>Thunderforest</b> como motor principal para mapas descargados en SD (5 estilos especializados: <code>tf_atlas</code>, <code>tf_outdoors</code>, <code>tf_cycle</code>, <code>tf_transport</code>, <code>tf_landscape</code>; rapidos desde la web con API Key gratuita). <b>TOPO</b> usa <i>OpenTopoMap</i> (sin clave) y <b>OSM clasico</b> (<code>/maps/osm</code>) se descarga <b>solo automaticamente desde el T-Deck por Wi-Fi</b>.
       </div>
     </div>
 
@@ -626,6 +626,7 @@
     <div class="card">
       <div class="card-title">
         <span>Inventario MicroSD (/maps/...)</span>
+        <button id="btnAuditSd" class="sm" disabled title="Escanea /maps/osm buscando carteles 403 y revisa archivos truncados/temporales">Auditar 403/Corruptas</button>
       </div>
       <div id="inventoryList" style="display:flex; flex-direction:column; gap:6px;">
         <div style="font-size:11px; color:var(--muted);">
@@ -1492,7 +1493,7 @@
     recalculateAndDrawGrid();
 
     document.querySelector('[data-tab="tabMaps"]').click();
-    log(`Onboarding: usando ${starterLayer} para pack inicial 5km (/maps/osm se descarga por Wi-Fi en el T-Deck).`, '#00d8ff');
+    log(`Onboarding: usando ${starterLayer} para pack inicial 5km (OSM clasico solo se descarga automaticamente en el T-Deck).`, '#00d8ff');
     const plan = computePlanTiles();
     if (plan.missingList.length > 0) {
       await runTileDownloadQueue(plan.missingList);
@@ -1576,9 +1577,9 @@
         const refDef = key.length > 0 ? getLayerDefById('tf_atlas') : getLayerDefById('topo');
         previewLayerId = refDef.id;
         previewMaxZoom = refDef.maxZoom;
-        tipEl.innerHTML = `<b>Vista referencial (${refDef.name}):</b> <code>/maps/osm</code> <b>NO se descarga desde el navegador</b> para evitar el bloqueo 403 de OpenStreetMap; descargalo desde el T-Deck por Wi-Fi o con <code>tools/fetch_tiles.py</code> (uso personal).`;
+        tipEl.innerHTML = `<b>Vista referencial (${refDef.name}):</b> <code>/maps/osm</code> solo se descarga <b>automaticamente desde el T-Deck por Wi-Fi</b>. Si necesitas mapas precargados en SD, recomendamos usar <b>Thunderforest</b> (ej. <code>tf_atlas</code>, <code>tf_outdoors</code> o <code>tf_cycle</code>).`;
       } else {
-        tipEl.innerHTML = `<b>Descarga web bloqueada en OSM:</b> <code>tile.openstreetmap.org</code> exige Referer/User-Agent y bloquea descargas offline desde navegador (403). Si ves carteles 403 aqui, activa la casilla de arriba. <code>/maps/osm</code> solo se descarga desde el T-Deck por Wi-Fi o con <code>tools/fetch_tiles.py</code> (uso personal).`;
+        tipEl.innerHTML = `<b>OSM solo automatico en T-Deck:</b> <code>tile.openstreetmap.org</code> prohibe descargas offline desde PC/navegador y devuelve carteles 403. Para precargar mapas en SD recomendamos <b>Thunderforest</b> (<i>tf_atlas / tf_outdoors / tf_cycle</i>). Si ves carteles 403 aqui, activa la vista referencial arriba.`;
       }
     } else {
       refWrap.style.display = 'none';
@@ -1831,9 +1832,10 @@
       dlBtn.disabled = true;
     } else {
       dlBtn.textContent = 'Bajar Capa Actual';
-      dlBtn.disabled = (!sdRootHandle || missingList.length === 0 || isDownloading);
+      dlBtn.disabled = (!sdRootHandle || missingList.length === 0 || isDownloading || isAuditing);
     }
-    document.getElementById('btnDownloadEnabled').disabled = (!sdRootHandle || isDownloading);
+    document.getElementById('btnDownloadEnabled').disabled = (!sdRootHandle || isDownloading || isAuditing);
+    document.getElementById('btnAuditSd').disabled = (!sdRootHandle || isDownloading || isAuditing);
     return { bounds, missingList, targetLayer, zMin, zMax };
   }
 
@@ -1910,6 +1912,206 @@
     }
   }
 
+  function isNearWhite565(val) {
+    return ((val >> 11) & 0x1F) >= 30 &&
+           ((val >> 5) & 0x3F) >= 60 &&
+           (val & 0x1F) >= 30;
+  }
+
+  function isYellow565(val) {
+    return ((val >> 11) & 0x1F) >= 28 &&
+           ((val >> 5) & 0x3F) >= 56 &&
+           (val & 0x1F) <= 4;
+  }
+
+  function isBlack565(val) {
+    return ((val >> 11) & 0x1F) <= 3 &&
+           ((val >> 5) & 0x3F) <= 6 &&
+           (val & 0x1F) <= 3;
+  }
+
+  // Firma estructural de la imagen "403 Access blocked" de OpenStreetMap (256x256 RGB565 BE)
+  function isOsmBlockedRgb565(buf) {
+    if (!buf || buf.length !== 131072) return false;
+
+    const readPx = (idx) => (buf[idx * 2] << 8) | buf[idx * 2 + 1];
+
+    // 1. Margenes blancos laterales (x=2,5,22,25)
+    let marginOk = 0;
+    const marginTotal = 256 * 4;
+    for (let y = 0; y < 256; y++) {
+      const row = y * 256;
+      if (isNearWhite565(readPx(row + 2))) marginOk++;
+      if (isNearWhite565(readPx(row + 5))) marginOk++;
+      if (isNearWhite565(readPx(row + 22))) marginOk++;
+      if (isNearWhite565(readPx(row + 25))) marginOk++;
+    }
+    if (marginOk * 100 < marginTotal * 90) return false;
+
+    // 2. Margenes blancos superior/inferior (y=2,5,244,250)
+    const tbYs = [2, 5, 244, 250];
+    let tbOk = 0;
+    const tbTotal = 4 * 64;
+    for (const y of tbYs) {
+      const row = y * 256;
+      for (let x = 0; x < 256; x += 4) {
+        if (isNearWhite565(readPx(row + x))) tbOk++;
+      }
+    }
+    if (tbOk * 100 < tbTotal * 90) return false;
+
+    // 3. Franja diagonal amarilla/negra en x=8..19, y=8..239
+    let stripeY = 0;
+    let stripeK = 0;
+    let stripeEdge = 0;
+    const stripeTotal = 232 * 12;
+    let transitions = 0;
+    let prevCls = '';
+
+    for (let y = 8; y < 240; y++) {
+      const row = y * 256;
+      for (let x = 8; x < 20; x++) {
+        const v = readPx(row + x);
+        if (isYellow565(v)) {
+          stripeY++;
+        } else if (isBlack565(v)) {
+          stripeK++;
+        } else {
+          const r = (v >> 11) & 0x1F;
+          const g = (v >> 5) & 0x3F;
+          const b = v & 0x1F;
+          if (Math.abs(r - (g >> 1)) <= 3 && b <= 4) stripeEdge++;
+        }
+      }
+      const vm = readPx(row + 10);
+      const cls = isYellow565(vm) ? 'Y' : (isBlack565(vm) ? 'K' : '');
+      if (cls) {
+        if (prevCls && cls !== prevCls) transitions++;
+        prevCls = cls;
+      }
+    }
+
+    if (stripeY * 100 < stripeTotal * 35 ||
+        stripeK * 100 < stripeTotal * 35 ||
+        (stripeY + stripeK + stripeEdge) * 100 < stripeTotal * 85 ||
+        transitions < 8) {
+      return false;
+    }
+
+    // 4. Cuerpo (x=28..255 cada 2 px) mayormente blanco (>= 65%)
+    let bodyWhite = 0;
+    const bodyTotal = 256 * 114;
+    for (let y = 0; y < 256; y++) {
+      const row = y * 256;
+      for (let x = 28; x < 256; x += 2) {
+        if (isNearWhite565(readPx(row + x))) bodyWhite++;
+      }
+    }
+    return (bodyWhite * 100 >= bodyTotal * 65);
+  }
+
+  let isAuditing = false;
+
+  async function auditAndCleanSdTiles() {
+    if (!sdRootHandle || isDownloading || isAuditing) return;
+    isAuditing = true;
+    const btnAudit = document.getElementById('btnAuditSd');
+    const btnDl = document.getElementById('btnDownload');
+    const btnDlEn = document.getElementById('btnDownloadEnabled');
+    btnAudit.disabled = true;
+    btnDl.disabled = true;
+    btnDlEn.disabled = true;
+    document.getElementById('progBar').style.width = '0%';
+    document.getElementById('progText').textContent = 'Auditando teselas en MicroSD...';
+
+    const blockedHits = [];
+    const corruptHits = [];
+    let checked = 0;
+
+    try {
+      const mapsDir = await sdRootHandle.getDirectoryHandle('maps', { create: false });
+      const idsToScan = [...LAYER_CATALOG.map((d) => d.id), 'custom'];
+
+      for (const lyr of idsToScan) {
+        let lyrDir;
+        try {
+          lyrDir = await mapsDir.getDirectoryHandle(lyr, { create: false });
+        } catch (_) {
+          continue;
+        }
+        for await (const [zName, zHandle] of lyrDir.entries()) {
+          if (zHandle.kind !== 'directory') continue;
+          for await (const [xName, xHandle] of zHandle.entries()) {
+            if (xHandle.kind !== 'directory') continue;
+            for await (const [fName, fHandle] of xHandle.entries()) {
+              if (fHandle.kind !== 'file') continue;
+              const isTile = fName.endsWith('.rgb565');
+              const isTmp = fName.endsWith('.tmp');
+              if (!isTile && !isTmp) continue;
+
+              const file = await fHandle.getFile();
+              const label = `${lyr}/${zName}/${xName}/${fName}`;
+              checked++;
+
+              if (isTmp || file.size !== 131072) {
+                corruptHits.push({ xHandle, fName, label, reason: isTmp ? 'temporal' : `${file.size} B` });
+              } else if (lyr === 'osm') {
+                const buf = new Uint8Array(await file.arrayBuffer());
+                if (isOsmBlockedRgb565(buf)) {
+                  blockedHits.push({ xHandle, fName, label });
+                }
+              }
+
+              if ((checked % 50) === 0) {
+                document.getElementById('progText').textContent =
+                  `Auditadas: ${checked} | 403 OSM: ${blockedHits.length} | Corruptas/tmp: ${corruptHits.length}`;
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Sin carpeta /maps
+    }
+
+    const totalBad = blockedHits.length + corruptHits.length;
+    document.getElementById('progBar').style.width = '100%';
+
+    if (totalBad === 0) {
+      document.getElementById('progText').textContent = `Auditoria OK (${checked} archivos revisados)`;
+      log(`Auditoria SD limpia: 0 teselas 403 y 0 corruptas/tmp (${checked} archivos revisados).`, '#10b981');
+    } else {
+      const msg =
+        `Auditoria SD (${checked} archivos):\n` +
+        `- Teselas OSM "403 Access blocked": ${blockedHits.length}\n` +
+        `- Archivos corruptos/truncados o .tmp: ${corruptHits.length}\n\n` +
+        `¿Eliminar estos ${totalBad} archivos ahora?`;
+      log(`Auditoria SD detecto ${blockedHits.length} teselas 403 y ${corruptHits.length} corruptas/tmp.`, '#f59e0b');
+      if (confirm(msg)) {
+        let removed = 0;
+        for (const hit of [...blockedHits, ...corruptHits]) {
+          try {
+            await hit.xHandle.removeEntry(hit.fName);
+            removed++;
+          } catch (err) {
+            log(`No se pudo borrar ${hit.label}: ${err.message}`, '#ef4444');
+          }
+        }
+        document.getElementById('progText').textContent = `Limpieza lista: ${removed}/${totalBad} eliminados`;
+        log(`Limpieza SD completa: ${removed}/${totalBad} archivos eliminados.`, '#10b981');
+        isAuditing = false;
+        btnAudit.disabled = !sdRootHandle;
+        await scanSdCard({ reloadLayers: false });
+        return;
+      }
+      document.getElementById('progText').textContent = `Sin cambios (${totalBad} hallazgos)`;
+    }
+
+    isAuditing = false;
+    btnAudit.disabled = !sdRootHandle;
+    recalculateAndDrawGrid();
+  }
+
   async function getOrCreateDirChain(layer, z, x) {
     const cacheKey = `${layer}/${z}/${x}`;
     if (dirHandleCache.has(cacheKey)) return dirHandleCache.get(cacheKey);
@@ -1932,7 +2134,16 @@
     }
     const url = getLayerTileUrl(item.layer, item.z, item.x, item.y);
     const resp = await fetch(url, { mode: 'cors', cache: 'no-store' });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    if (resp.headers.has('x-blocked')) {
+      const e = new Error(`Bloqueo del servidor (X-Blocked: ${resp.headers.get('x-blocked')})`);
+      e.fatalHttp = true;
+      throw e;
+    }
+    if (!resp.ok) {
+      const e = new Error(`HTTP ${resp.status}`);
+      if (resp.status === 403 || resp.status === 429) e.fatalHttp = true;
+      throw e;
+    }
 
     const cType = (resp.headers.get('content-type') || '').toLowerCase();
     if (!cType.startsWith('image/')) {
@@ -1981,6 +2192,9 @@
     const total = queue.length;
     let done = 0;
     let errors = 0;
+    let consecutiveErrors = 0;
+    let abortReason = '';
+    document.getElementById('btnAuditSd').disabled = true;
 
     // Servidor comunitario (OpenTopoMap): 1 hilo y pausa mayor para evitar 403/429
     const hasCommunityTiles = queue.some((it) => it.layer === 'topo');
@@ -1996,15 +2210,26 @@
         try {
           await downloadAndSaveTile(item);
           done++;
+          consecutiveErrors = 0;
         } catch (err) {
           errors++;
+          consecutiveErrors++;
           log(`Fallo ${item.layer} Z${item.z}/${item.x}/${item.y}: ${err.message}`, '#ef4444');
+          if (err && err.fatalHttp) {
+            abortDownload = true;
+            abortReason = `detenida por bloqueo/limite del servidor (${err.message})`;
+          } else if (consecutiveErrors >= 5) {
+            abortDownload = true;
+            abortReason = 'detenida tras 5 errores consecutivos';
+          }
         }
         const pct = Math.round(((done + errors) / total) * 100);
         document.getElementById('progBar').style.width = `${pct}%`;
         document.getElementById('progText').textContent =
           `Progreso: ${done}/${total} guardados (${errors} errores) - ${pct}%`;
-        await new Promise((r) => setTimeout(r, delayMs));
+        if (!abortDownload) {
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
       }
     }
 
@@ -2014,7 +2239,12 @@
 
     isDownloading = false;
     document.getElementById('btnStop').disabled = true;
-    log(abortDownload ? 'Descarga detenida.' : `Descarga finalizada: ${done} teselas escritas (${errors} errores).`, '#10b981');
+    document.getElementById('btnAuditSd').disabled = !sdRootHandle;
+    if (abortReason) {
+      log(`Descarga ${abortReason}. Guardadas: ${done}/${total}.`, '#f59e0b');
+    } else {
+      log(abortDownload ? 'Descarga detenida.' : `Descarga finalizada: ${done} teselas escritas (${errors} errores).`, '#10b981');
+    }
     await scanSdCard({ reloadLayers: false });
   }
 
@@ -2024,7 +2254,7 @@
     const apiKey = document.getElementById('cfgApiKey').value.trim();
 
     if (def.id === 'osm') {
-      alert('OpenStreetMap clasico (/maps/osm) no se descarga desde el navegador para evitar el bloqueo 403. Descargalo por Wi-Fi desde el T-Deck o usa tools/fetch_tiles.py para preparacion personal.');
+      alert('OpenStreetMap clasico (/maps/osm) solo se descarga automaticamente desde el T-Deck por Wi-Fi.\n\nPara precargar mapas offline en SD recomendamos usar Thunderforest (tf_atlas, tf_outdoors, tf_cycle, tf_transport o tf_landscape).');
       return;
     }
     if (def.requiresKey && !apiKey) {
@@ -2054,7 +2284,7 @@
     for (const def of LAYER_CATALOG) {
       if (!layersCfg.enabled.includes(def.id)) continue;
       if (def.id === 'osm') {
-        log('Omitiendo OSM: /maps/osm se descarga solo desde el T-Deck por Wi-Fi (o con tools/fetch_tiles.py para uso personal).', '#f59e0b');
+        log('Omitiendo OSM: /maps/osm solo se descarga automaticamente desde el T-Deck por Wi-Fi (usa Thunderforest para precarga offline).', '#f59e0b');
         continue;
       }
       if (def.requiresKey && !apiKey) {
@@ -2086,6 +2316,7 @@
       document.getElementById('btnSaveConfigOnly').disabled = false;
       document.getElementById('btnQuickProvision').disabled = false;
       document.getElementById('btnSaveLayers').disabled = false;
+      document.getElementById('btnAuditSd').disabled = false;
       await scanSdCard();
     } catch (err) {
       if (err.name !== 'AbortError') {
@@ -2099,6 +2330,7 @@
     scanSdCard({ reloadLayers: true });
   });
 
+  document.getElementById('btnAuditSd').addEventListener('click', auditAndCleanSdTiles);
   document.getElementById('chkOsmRefPreview').addEventListener('change', updateMapPreviewLayer);
 
   document.getElementById('selLayer').addEventListener('change', () => {
