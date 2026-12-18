@@ -2,7 +2,7 @@
 
 Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 LoRa UHF, GPS, pantalla táctil, trackball y teclado QWERTY) acompañado de un **Estudio Web todo-en-uno** para flasheo por USB-C, configuración del equipo y descarga de mapas offline.
 
-- **Versión actual:** `v0.1.0-beta.3`
+- **Versión actual:** `v0.1.0-beta.4`
 - **Estudio Web (Flasheo USB-C + Config + Mapas SD):** [https://aguayoki.github.io/TDeck-APRS/](https://aguayoki.github.io/TDeck-APRS/)
 - **Releases y Binarios Unificados:** [https://github.com/aguayoki/TDeck-APRS/releases](https://github.com/aguayoki/TDeck-APRS/releases)
 
@@ -107,11 +107,12 @@ Renderizado acelerado desde PSRAM (`320×240`) con soporte para capas `/maps/osm
 - **GPS Multi-Revisión (`9600` / `38400 bps`):** Auto-detección con ventana extendida de **6 segundos** por velocidad y limpieza de búfer RX (compatible tanto con lotes anteriores como con T-Deck Plus recientes que operan a `38400 bps`), además de selección fija en Configuración.
 - **Mensajería APRS Estándar con Confirmación (`ACK`/`REJ`):** Tramas con doble dos puntos (`::DEST     :texto{seq`), coincidencia exacta de identificador en ACKs, bandeja persistente en MicroSD (`/messages/`) y acceso directo a bots (`CA2RXU-15`, `CA3EAP-12`, `SMSGTE`, `WXBOT`, `WHO-IS`, `ANSRVR`).
 - **Monitor RF / Debug Integrado (`Menú → 6. Monitor RF` o tecla `D`):**
-  - Terminal en pantalla con versión `FW v0.1.0-beta.3`, códigos de inicialización SX1262 (`L:` / `B:`), último `RSSI`/`SNR` válido (y detalle de `dBm`/`SNR` en errores CRC `ERR -7`), contadores `RX`/`E`/`TX`/`IS`/`G`/`N`, filtros (`TODO`, `RF`, `IS`, `GPS`, `ERR`), pausa y espejo por USB-C Serial (`115200 bps`).
+  - Terminal en pantalla con versión `FW v0.1.0-beta.4`, códigos de inicialización SX1262 (`L:` / `B:`), último `RSSI`/`SNR` válido (y detalle de `dBm`/`SNR` en errores CRC `ERR -7`), contadores `RX`/`E`/`TX`/`IS`/`G`/`N`, filtros (`TODO`, `RF`, `IS`, `GPS`, `ERR`), pausa y espejo por USB-C Serial (`115200 bps`).
   - Exportación instantánea del log a **`/debug/dbg_XXXX.txt`** en la MicroSD (`LOG -> SD` o tecla `S`).
 - **Configuración Segura (Anti-cambios Accidentales):** En **Menú → `4. Configuracion`**, deslizar el trackball izquierda/derecha no altera valores mientras recorres la lista. Para modificar un texto, selector o ejecutar una acción, pulsa **`Click`**, **`Enter`** o **`EDITAR`**; los selectores se bloquean en cian oscuro (`< valor >`), se ajustan con `<`/`>`, trackball izquierda/derecha o teclas `-`/`+`, y se guardan una sola vez con **`OK`/`Click`/`Enter`**.
 - **Despertar y Bloqueo Robustos:** Reintento automático del comando `DISPON` (`0x29`) si el bus SPI está ocupado (p. ej. descargando teselas), y consumo limpio de la tecla o clic de trackball usado para despertar para evitar pulsaciones o caracteres accidentales en chats.
 - **Sincronización Bidireccional (`NVS ↔ /config/tdeck.json`):** Cualquier ajuste realizado en el T-Deck se respalda en la SD y puede editarse nuevamente desde la web.
+- **Compatibilidad Táctil GT911 Multi-Revisión:** Autodetección de dirección I2C (`0x5D` / `0x14`), reintento automático si el controlador tarda en responder, limpieza condicional del registro `0x814E` y escaneo diagnóstico I2C + `TOUCH_INT` (lectura pasiva) en el Monitor RF.
 
 ---
 
