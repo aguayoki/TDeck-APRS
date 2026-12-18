@@ -248,10 +248,31 @@ void UIManager::drawMainTrackerView(TFT_eSprite& gfx) {
     }
 
     gfx.fillRoundRect(4, 128, 312, 75, 6, 0x2965);
-    size_t totalRx = _store->getStationCount();
+    size_t rawRxCount = _store->getStationCount();
+    size_t totalRx = getFilteredStationCount();
+    if (totalRx == 0) {
+        _homeRxIdx = 0;
+    } else if (_homeRxIdx >= (int)totalRx) {
+        _homeRxIdx = (int)totalRx - 1;
+    }
+
+    // Capsula de filtro global en la esquina superior derecha de la tarjeta RX
+    bool fltActive = (_stationFilter != StationFilter::ALL);
+    uint16_t fltBg = fltActive ? 0x0210 : 0x18E3;
+    uint16_t fltBorder = fltActive ? TFT_YELLOW : 0x5AEB;
+    uint16_t fltFg = fltActive ? TFT_YELLOW : TFT_LIGHTGREY;
+    gfx.fillRoundRect(222, 130, 88, 13, 3, fltBg);
+    gfx.drawRoundRect(222, 130, 88, 13, 3, fltBorder);
+    gfx.setTextDatum(MC_DATUM);
+    gfx.setTextSize(1);
+    gfx.setTextColor(fltFg, fltBg);
+    char fltTag[18];
+    snprintf(fltTag, sizeof(fltTag), "F:%s", getStationFilterShortName());
+    gfx.drawString(fltTag, 266, 136);
+    gfx.setTextDatum(TL_DATUM);
 
     StationInfo sel{};
-    if (_store->getStation(_homeRxIdx, sel)) {
+    if (getFilteredStation(_homeRxIdx, sel)) {
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_LIGHTGREY, 0x2965);
         gfx.setCursor(10, 132);
@@ -296,6 +317,15 @@ void UIManager::drawMainTrackerView(TFT_eSprite& gfx) {
         gfx.setTextColor(sel.comment[0] ? TFT_YELLOW : TFT_SILVER, 0x2965);
         gfx.setCursor(10, 164);
         gfx.printf("%.49s", sel.comment[0] ? sel.comment : "Sin comentario en baliza");
+    } else if (rawRxCount > 0 && fltActive) {
+        gfx.setTextSize(2);
+        gfx.setTextColor(TFT_YELLOW, 0x2965);
+        gfx.setCursor(12, 146);
+        gfx.printf("Sin est. [%s]", getStationFilterShortName());
+        gfx.setTextSize(1);
+        gfx.setTextColor(TFT_LIGHTGREY, 0x2965);
+        gfx.setCursor(12, 165);
+        gfx.print("Toca la capsula F: o tecla F para cambiar");
     } else {
         gfx.setTextSize(2);
         gfx.setTextColor(TFT_SILVER, 0x2965);

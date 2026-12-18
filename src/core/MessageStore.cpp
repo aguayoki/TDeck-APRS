@@ -1,4 +1,5 @@
 #include "MessageStore.h"
+#include "DebugLog.h"
 #include <SD.h>
 #include <cmath>
 #include <cstring>
@@ -41,27 +42,40 @@ void MessageStore::sanitizeField(const char* in, char* out, size_t len) {
 
 void MessageStore::appendMessageToSd(const AprsMessage& msg) {
     if (!_sdMounted || !_spiMutex) return;
-    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(150)) != pdTRUE) return;
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(400)) != pdTRUE) {
+        DebugLog::log(DebugCat::SYS, true, "Msg SD busy (append)");
+        return;
+    }
 
     if (!SD.exists("/msgs")) {
         SD.mkdir("/msgs");
     }
 
+    bool ok = false;
     File f = SD.open("/msgs/history.tsv", FILE_APPEND);
     if (f) {
         char cleanPeer[12];
         char cleanText[68];
         sanitizeField(msg.peer, cleanPeer, sizeof(cleanPeer));
         sanitizeField(msg.text, cleanText, sizeof(cleanText));
-        f.printf("%c\t%s\t%u\t%s\n",
-                 msg.outgoing ? 'O' : 'I',
-                 cleanPeer,
-                 (unsigned)msg.status,
-                 cleanText);
+        char row[96];
+        int n = snprintf(row, sizeof(row), "%c\t%s\t%u\t%s\n",
+                         msg.outgoing ? 'O' : 'I',
+                         cleanPeer,
+                         (unsigned)msg.status,
+                         cleanText);
+        if (n > 0) {
+            size_t toWrite = min((size_t)n, sizeof(row) - 1);
+            ok = (f.write((const uint8_t*)row, toWrite) == toWrite);
+        }
+        f.flush();
         f.close();
     }
 
     xSemaphoreGive(_spiMutex);
+    if (!ok) {
+        DebugLog::log(DebugCat::SYS, true, "Msg SD append err");
+    }
 }
 
 void MessageStore::rewriteHistoryToSd() {
@@ -80,83 +94,170 @@ void MessageStore::rewriteHistoryToSd() {
         xSemaphoreGive(_mutex);
     }
 
-    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(300)) == pdTRUE) {
-        if (!SD.exists("/msgs")) {
-            SD.mkdir("/msgs");
-        }
-        File f = SD.open("/msgs/history.tsv", FILE_WRITE);
-        if (f) {
-            for (size_t i = 0; i < count; i++) {
-                char cleanPeer[12];
-                char cleanText[68];
-                sanitizeField(snapshot[i].peer, cleanPeer, sizeof(cleanPeer));
-                sanitizeField(snapshot[i].text, cleanText, sizeof(cleanText));
-                f.printf("%c\t%s\t%u\t%s\n",
-                         snapshot[i].outgoing ? 'O' : 'I',
-                         cleanPeer,
-                         (unsigned)snapshot[i].status,
-                         cleanText);
+    bool ok = false;
+    bool mutexTaken = false;
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(600)) == pdTRUE) {
+        mutexTaken = true;
+        if (count == 0) {
+            if (SD.exists("/msgs/history.tsv.tmp")) SD.remove("/msgs/history.tsv.tmp");
+            if (SD.exists("/msgs/history.tsv")) SD.remove("/msgs/history.tsv");
+            ok = true;
+        } else {
+            if (!SD.exists("/msgs")) {
+                SD.mkdir("/msgs");
             }
-            f.close();
+            const char* tmpPath = "/msgs/history.tsv.tmp";
+            const char* dstPath = "/msgs/history.tsv";
+            if (SD.exists(tmpPath)) SD.remove(tmpPath);
+            File f = SD.open(tmpPath, FILE_WRITE);
+            if (f) {
+                bool writeOk = true;
+                for (size_t i = 0; i < count; i++) {
+                    char cleanPeer[12];
+                    char cleanText[68];
+                    sanitizeField(snapshot[i].peer, cleanPeer, sizeof(cleanPeer));
+                    sanitizeField(snapshot[i].text, cleanText, sizeof(cleanText));
+                    char row[96];
+                    int n = snprintf(row, sizeof(row), "%c\t%s\t%u\t%s\n",
+                                     snapshot[i].outgoing ? 'O' : 'I',
+                                     cleanPeer,
+                                     (unsigned)snapshot[i].status,
+                                     cleanText);
+                    if (n <= 0) { writeOk = false; break; }
+                    size_t toWrite = min((size_t)n, sizeof(row) - 1);
+                    if (f.write((const uint8_t*)row, toWrite) != toWrite) {
+                        writeOk = false;
+                        break;
+                    }
+                }
+                f.flush();
+                f.close();
+                if (writeOk) {
+                    if (SD.exists(dstPath)) SD.remove(dstPath);
+                    ok = SD.rename(tmpPath, dstPath);
+                }
+                if (!ok) {
+                    if (SD.exists(tmpPath)) SD.remove(tmpPath);
+                }
+            }
         }
         xSemaphoreGive(_spiMutex);
     }
 
     free(snapshot);
+    if (!ok) {
+        DebugLog::log(DebugCat::SYS, true,
+                      mutexTaken ? "Msg SD rewrite err" : "Msg SD busy (rewrite)");
+    }
+}
+
+static bool parseHistoryLine(char* line, AprsMessage& out) {
+    size_t len = strlen(line);
+    while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n' || line[len - 1] == ' ')) {
+        line[--len] = '\0';
+    }
+    if (len < 5) return false;
+
+    char* t1 = strchr(line, '\t');
+    char* t2 = t1 ? strchr(t1 + 1, '\t') : nullptr;
+    char* t3 = t2 ? strchr(t2 + 1, '\t') : nullptr;
+    if (!t1 || !t2 || !t3) return false;
+
+    *t1 = '\0';
+    *t2 = '\0';
+    *t3 = '\0';
+
+    memset(&out, 0, sizeof(out));
+    out.outgoing = (line[0] == 'O');
+    strncpy(out.peer, t1 + 1, sizeof(out.peer) - 1);
+    out.peer[sizeof(out.peer) - 1] = '\0';
+    out.status = (MsgStatus)atoi(t2 + 1);
+    if (out.outgoing && out.status == MsgStatus::PENDING) {
+        out.status = MsgStatus::ACKED;
+    }
+    strncpy(out.text, t3 + 1, sizeof(out.text) - 1);
+    out.text[sizeof(out.text) - 1] = '\0';
+    return true;
 }
 
 void MessageStore::loadHistoryFromSd() {
     if (!_sdMounted || !_spiMutex || !_mutex) return;
-    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(300)) != pdTRUE) return;
 
-    if (!SD.exists("/msgs/history.tsv")) {
-        xSemaphoreGive(_spiMutex);
-        return;
-    }
+    AprsMessage* loaded = (AprsMessage*)ps_malloc(MAX_MESSAGES * sizeof(AprsMessage));
+    if (!loaded) loaded = (AprsMessage*)malloc(MAX_MESSAGES * sizeof(AprsMessage));
+    if (!loaded) return;
 
-    File f = SD.open("/msgs/history.tsv", FILE_READ);
-    if (!f) {
-        xSemaphoreGive(_spiMutex);
-        return;
-    }
+    size_t loadedCount = 0;
+    bool fileOpened = false;
 
-    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-        _messageCount = 0;
-        while (f.available()) {
-            String line = f.readStringUntil('\n');
-            line.trim();
-            if (line.length() < 5) continue;
-
-            int t1 = line.indexOf('\t');
-            int t2 = (t1 > 0) ? line.indexOf('\t', t1 + 1) : -1;
-            int t3 = (t2 > 0) ? line.indexOf('\t', t2 + 1) : -1;
-            if (t1 <= 0 || t2 <= t1 || t3 <= t2) continue;
-
-            AprsMessage m{};
-            m.outgoing = (line.charAt(0) == 'O');
-            String p = line.substring(t1 + 1, t2);
-            strncpy(m.peer, p.c_str(), sizeof(m.peer) - 1);
-            m.status = (MsgStatus)line.substring(t2 + 1, t3).toInt();
-            if (m.outgoing && m.status == MsgStatus::PENDING) {
-                m.status = MsgStatus::ACKED;
-            }
-            String txt = line.substring(t3 + 1);
-            strncpy(m.text, txt.c_str(), sizeof(m.text) - 1);
-
-            if (_messageCount >= MAX_MESSAGES) {
-                memmove(_messages, _messages + 1, (MAX_MESSAGES - 1) * sizeof(AprsMessage));
-                memmove(_msgUnread, _msgUnread + 1, (MAX_MESSAGES - 1) * sizeof(bool));
-                _messageCount = MAX_MESSAGES - 1;
-            }
-            _messages[_messageCount] = m;
-            _msgUnread[_messageCount] = false;
-            _messageCount++;
+    // Lee a snapshot local sosteniendo SOLO _spiMutex (evita anidar _mutex dentro de _spiMutex)
+    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+        File f;
+        if (SD.exists("/msgs/history.tsv")) {
+            f = SD.open("/msgs/history.tsv", FILE_READ);
         }
+        if (f && !f.isDirectory()) {
+            fileOpened = true;
+            uint8_t chunk[256];
+            char lineBuf[128];
+            size_t lineLen = 0;
+            bool lineOverflow = false;
+
+            while (f.available() > 0) {
+                size_t got = f.read(chunk, sizeof(chunk));
+                if (got == 0) break;
+                for (size_t k = 0; k < got; k++) {
+                    char ch = (char)chunk[k];
+                    if (ch == '\n') {
+                        if (!lineOverflow && lineLen > 0) {
+                            lineBuf[lineLen] = '\0';
+                            AprsMessage m{};
+                            if (parseHistoryLine(lineBuf, m)) {
+                                if (loadedCount >= MAX_MESSAGES) {
+                                    memmove(loaded, loaded + 1, (MAX_MESSAGES - 1) * sizeof(AprsMessage));
+                                    loadedCount = MAX_MESSAGES - 1;
+                                }
+                                loaded[loadedCount++] = m;
+                            }
+                        }
+                        lineLen = 0;
+                        lineOverflow = false;
+                    } else if (ch != '\r' && !lineOverflow) {
+                        if (lineLen + 1 < sizeof(lineBuf)) {
+                            lineBuf[lineLen++] = ch;
+                        } else {
+                            lineOverflow = true;
+                            lineLen = 0;
+                        }
+                    }
+                }
+            }
+            if (!lineOverflow && lineLen > 0) {
+                lineBuf[lineLen] = '\0';
+                AprsMessage m{};
+                if (parseHistoryLine(lineBuf, m)) {
+                    if (loadedCount >= MAX_MESSAGES) {
+                        memmove(loaded, loaded + 1, (MAX_MESSAGES - 1) * sizeof(AprsMessage));
+                        loadedCount = MAX_MESSAGES - 1;
+                    }
+                    loaded[loadedCount++] = m;
+                }
+            }
+        }
+        if (f) f.close();
+        xSemaphoreGive(_spiMutex);
+    }
+
+    if (fileOpened && xSemaphoreTake(_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+        _messageCount = loadedCount;
+        if (loadedCount > 0) {
+            memcpy(_messages, loaded, loadedCount * sizeof(AprsMessage));
+        }
+        memset(_msgUnread, 0, MAX_MESSAGES * sizeof(bool));
         xSemaphoreGive(_mutex);
     }
 
-    f.close();
-    xSemaphoreGive(_spiMutex);
+    free(loaded);
 }
 
 void MessageStore::upsertStation(const StationInfo& st) {
@@ -368,10 +469,11 @@ void MessageStore::recordIncoming(const char* peer, const char* text, uint8_t se
 }
 
 void MessageStore::markAcked(const char* peer, uint8_t seqNum) {
-    if (!_mutex || !_messages) return;
+    if (!_mutex || !_messages || !peer || peer[0] == '\0') return;
     if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(30)) == pdTRUE) {
         for (int i = (int)_messageCount - 1; i >= 0; i--) {
-            if (_messages[i].outgoing && _messages[i].seqNum == seqNum) {
+            if (_messages[i].outgoing && _messages[i].seqNum == seqNum &&
+                (peerMatches(_messages[i].peer, peer) || peerMatches(peer, _messages[i].peer))) {
                 _messages[i].status = MsgStatus::ACKED;
                 break;
             }
@@ -381,10 +483,11 @@ void MessageStore::markAcked(const char* peer, uint8_t seqNum) {
 }
 
 void MessageStore::markRejected(const char* peer, uint8_t seqNum) {
-    if (!_mutex || !_messages) return;
+    if (!_mutex || !_messages || !peer || peer[0] == '\0') return;
     if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(30)) == pdTRUE) {
         for (int i = (int)_messageCount - 1; i >= 0; i--) {
-            if (_messages[i].outgoing && _messages[i].seqNum == seqNum) {
+            if (_messages[i].outgoing && _messages[i].seqNum == seqNum &&
+                (peerMatches(_messages[i].peer, peer) || peerMatches(peer, _messages[i].peer))) {
                 _messages[i].status = MsgStatus::FAILED;
                 break;
             }

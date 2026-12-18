@@ -68,30 +68,68 @@ void UIManager::saveDebugLogToSd() {
 
         File f = SD.open(filePath, FILE_WRITE);
         if (f) {
+            bool writeOk = true;
+            char outBuf[512];
+            size_t outLen = 0;
+
+            auto flushBuf = [&]() {
+                if (!writeOk || outLen == 0) return;
+                if (f.write((const uint8_t*)outBuf, outLen) != outLen) {
+                    writeOk = false;
+                }
+                outLen = 0;
+            };
+            auto appendChunk = [&](const char* data, size_t len) {
+                while (writeOk && len > 0) {
+                    size_t space = sizeof(outBuf) - outLen;
+                    if (space == 0) {
+                        flushBuf();
+                        space = sizeof(outBuf);
+                    }
+                    size_t take = min(space, len);
+                    memcpy(outBuf + outLen, data, take);
+                    outLen += take;
+                    data += take;
+                    len -= take;
+                }
+            };
+
             DebugStats st = DebugLog::getStats();
-            f.printf("# CA3EAP T-Deck Debug Log\n");
-            f.printf("# LoRaInit=%d RxBoost=%d RX=%lu ERR=%lu TX=%lu IS_TX=%lu IS_RX=%lu\n",
-                     st.loraInitCode, st.rxBoostCode,
-                     (unsigned long)st.rfRxOk, (unsigned long)st.rfRxErr,
-                     (unsigned long)st.rfTxOk, (unsigned long)st.isTxOk,
-                     (unsigned long)st.isRxOk);
-            f.printf("# GPS=%lu NMEA=%lu\n\n",
-                     (unsigned long)_state->gpsBaudRate,
-                     (unsigned long)_state->nmeaSentences);
+            char line[160];
+            int n = snprintf(line, sizeof(line),
+                             "# CA3EAP T-Deck Debug Log\n"
+                             "# LoRaInit=%d RxBoost=%d RX=%lu ERR=%lu TX=%lu IS_TX=%lu IS_RX=%lu\n"
+                             "# GPS=%lu NMEA=%lu\n\n",
+                             st.loraInitCode, st.rxBoostCode,
+                             (unsigned long)st.rfRxOk, (unsigned long)st.rfRxErr,
+                             (unsigned long)st.rfTxOk, (unsigned long)st.isTxOk,
+                             (unsigned long)st.isRxOk,
+                             (unsigned long)_state->gpsBaudRate,
+                             (unsigned long)_state->nmeaSentences);
+            if (n > 0) appendChunk(line, min((size_t)n, sizeof(line) - 1));
 
             size_t total = DebugLog::getFilteredCount(DebugFilter::ALL);
             DebugEntry e{};
-            for (size_t i = 0; i < total; i++) {
+            for (size_t i = 0; i < total && writeOk; i++) {
                 if (!DebugLog::getFilteredEntry(DebugFilter::ALL, i, e)) break;
-                f.printf("[%lu][%c]%s %s\n",
-                         (unsigned long)(e.ms / 1000UL),
-                         debugCatChar(e.cat),
-                         e.isError ? "[ERR]" : "",
-                         e.text);
+                n = snprintf(line, sizeof(line), "[%lu][%c]%s %s\n",
+                             (unsigned long)(e.ms / 1000UL),
+                             debugCatChar(e.cat),
+                             e.isError ? "[ERR]" : "",
+                             e.text);
+                if (n > 0) appendChunk(line, min((size_t)n, sizeof(line) - 1));
             }
+            flushBuf();
+            f.flush();
             f.close();
-            snprintf(savedName, sizeof(savedName), "dbg_%04u.txt", idx);
-            ok = true;
+
+            if (writeOk) {
+                snprintf(savedName, sizeof(savedName), "dbg_%04u.txt", idx);
+                savedName[sizeof(savedName) - 1] = '\0';
+                ok = true;
+            } else {
+                SD.remove(filePath);
+            }
         }
         xSemaphoreGive(_spiMutex);
     }

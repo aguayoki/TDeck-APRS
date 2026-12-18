@@ -79,10 +79,16 @@ void UIManager::startEditingOrActionSetting() {
     }
 
     if (_settingsRow == SET_SD_SYNC) {
-        if (_config->syncWithSd(*_state, true)) {
-            showToast("Importado de /config/tdeck.json");
-        } else if (_config->exportToSd(*_state)) {
-            showToast("Respaldado en /config/tdeck.json");
+        bool imported = _config->syncWithSd(*_state, true);
+        bool exported = !imported && _config->exportToSd(*_state);
+        if (imported || exported) {
+            _maps->loadLayersConfig(_state->sdMounted);
+            if (_maps->isAutoLayerByMode()) {
+                _state->mapLayer = _maps->getLayerForMode(_state->operatingMode, _state->mapLayer);
+            }
+            _state->mapLayer = _maps->ensureValidLayer(_state->mapLayer);
+            clearTileAndMissingCache();
+            showToast(imported ? "SD importada (cfg + capas)" : "SD respaldada (cfg + capas)");
         } else {
             showToast("MicroSD no disponible");
         }
@@ -200,7 +206,11 @@ void UIManager::commitEditingSetting() {
         case SET_W2_PASS:     strncpy(_state->wifiPasses[1], _settingEditBuf.c_str(), 32); _state->wifiPasses[1][32] = '\0'; break;
         case SET_W3_SSID:     strncpy(_state->wifiSsids[2], _settingEditBuf.c_str(), 32); _state->wifiSsids[2][32] = '\0'; break;
         case SET_W3_PASS:     strncpy(_state->wifiPasses[2], _settingEditBuf.c_str(), 32); _state->wifiPasses[2][32] = '\0'; break;
-        case SET_MAP_API_KEY: strncpy(_state->mapApiKey, _settingEditBuf.c_str(), 47); _state->mapApiKey[47] = '\0'; break;
+        case SET_MAP_API_KEY:
+            strncpy(_state->mapApiKey, _settingEditBuf.c_str(), 47);
+            _state->mapApiKey[47] = '\0';
+            clearTileAndMissingCache();
+            break;
     }
 
     _editingSetting = false;
@@ -264,12 +274,10 @@ void UIManager::cycleSettingValue(int delta) {
         case SET_WIFI_EN:
             _transport->setWifiPower(!_state->wifiEnabled);
             break;
-        case SET_MAP_LAYER: {
-            int lyr = ((int)_state->mapLayer + delta + 3) % 3;
-            _state->mapLayer = (MapLayer)lyr;
+        case SET_MAP_LAYER:
+            _state->mapLayer = _maps->cycleLayer(_state->mapLayer, delta);
             clearTileAndMissingCache();
             break;
-        }
         case SET_SMART_BCN:
             _state->smartBeaconing = !_state->smartBeaconing;
             break;

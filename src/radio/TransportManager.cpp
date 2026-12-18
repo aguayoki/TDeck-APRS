@@ -9,7 +9,45 @@
 #include <cmath>
 
 static WiFiClient aprsClient;
+static SemaphoreHandle_t s_netMutex = nullptr;
+static bool s_prevWifiConn = false;
+static bool s_prevIsConn = false;
+static char s_isLineBuf[256];
+static size_t s_isLineLen = 0;
+static bool s_isLineOverflow = false;
 static volatile bool loraRxFlag = false;
+
+static void resetAprsClientLocked() {
+    aprsClient.stop();
+    s_isLineLen = 0;
+    s_isLineOverflow = false;
+}
+
+static bool isSendLineLocked(const char* line, SystemState* state) {
+    if (!line || !state || !s_netMutex) return false;
+    if (!state->wifiEnabled || !state->aprsIsConnected) return false;
+    if (xSemaphoreTake(s_netMutex, pdMS_TO_TICKS(250)) != pdTRUE) return false;
+
+    bool ok = false;
+    if (state->wifiEnabled && state->aprsIsConnected && aprsClient.connected()) {
+        size_t len = strlen(line);
+        size_t written = aprsClient.println(line);
+        if (written > 0 && written >= len) {
+            ok = true;
+        } else {
+            resetAprsClientLocked();
+            state->aprsIsConnected = false;
+            s_prevIsConn = false;
+        }
+    } else {
+        resetAprsClientLocked();
+        state->aprsIsConnected = false;
+        s_prevIsConn = false;
+    }
+
+    xSemaphoreGive(s_netMutex);
+    return ok;
+}
 
 struct RfHeardPeer {
     char callsign[12];
@@ -652,6 +690,14 @@ bool TransportManager::begin(SemaphoreHandle_t spiMutex, SPIClass* spi,
     _state = state;
     _config = config;
 
+    if (!s_netMutex) {
+        s_netMutex = xSemaphoreCreateMutex();
+    }
+    s_prevWifiConn = false;
+    s_prevIsConn = false;
+    s_isLineLen = 0;
+    s_isLineOverflow = false;
+
     DebugLog::logf(DebugCat::SYS, false, "FW v%s", FW_VERSION);
 
     Module* mod = new Module(LORA_CS_PIN, LORA_DIO1_PIN, LORA_RST_PIN, LORA_BUSY_PIN, *spi);
@@ -742,18 +788,30 @@ void TransportManager::setLoraPower(bool enable) {
 }
 
 void TransportManager::setWifiPower(bool enable) {
-    _state->wifiEnabled = enable;
     if (!enable) {
-        if (aprsClient.connected()) aprsClient.stop();
+        _state->wifiEnabled = false;
         _state->aprsIsConnected = false;
         _state->wifiConnected = false;
+        s_prevWifiConn = false;
+        s_prevIsConn = false;
+
+        if (s_netMutex && xSemaphoreTake(s_netMutex, pdMS_TO_TICKS(2500)) == pdTRUE) {
+            resetAprsClientLocked();
+            xSemaphoreGive(s_netMutex);
+        } else if (!s_netMutex) {
+            resetAprsClientLocked();
+        }
+
         WiFi.disconnect(true);
         WiFi.mode(WIFI_OFF);
         DebugLog::log(DebugCat::IS, false, "WiFi apagado");
     } else {
+        s_prevWifiConn = false;
+        s_prevIsConn = false;
         WiFi.mode(WIFI_STA);
         configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2);
         _lastWifiAttemptMs = 0;
+        _state->wifiEnabled = true;
         DebugLog::log(DebugCat::IS, false, "WiFi encendido");
     }
 }
@@ -837,25 +895,26 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
     snprintf(info, sizeof(info), "!%s/%s%c/A=%06d %s",
              latStr.c_str(), lonStr.c_str(), sym, constrain(altFeet, -999, 999999), cmtBuf);
 
-    bool isUp = (_state->aprsIsConnected && aprsClient.connected());
-    bool sendIs = (_state->transportMode != TransportMode::LORA_ONLY) && isUp;
-    // En AUTO_HYBRID las balizas normales salen solo por IS si hay conexion; RF entra como respaldo o en SOS
-    bool sendRf = (_state->transportMode == TransportMode::LORA_ONLY) ||
-                  (_state->transportMode == TransportMode::AUTO_HYBRID && (isSos || !isUp));
-
     bool okRf = false;
     bool okIs = false;
 
+    // Intenta APRS-IS primero bajo s_netMutex; si el socket murio, AUTO_HYBRID cae a RF de inmediato
+    bool tryIs = (_state->transportMode != TransportMode::LORA_ONLY) &&
+                 _state->wifiEnabled && _state->aprsIsConnected;
+    if (tryIs) {
+        String isPkt = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) + ",TCPIP*:" + String(info);
+        okIs = isSendLineLocked(isPkt.c_str(), _state);
+        DebugLog::recordIsTx(okIs, isPkt.c_str());
+    }
+
+    // En AUTO_HYBRID las balizas normales salen solo por IS si hay conexion; RF entra como respaldo o en SOS
+    bool sendRf = (_state->transportMode == TransportMode::LORA_ONLY) ||
+                  (_state->transportMode == TransportMode::AUTO_HYBRID && (isSos || !okIs));
     if (sendRf) {
         const char* path = resolveRfPath(_config, _state, isSos);
         String packet = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) +
                         "," + String(path) + ":" + String(info);
         okRf = transmitLoraAx25(packet);
-    }
-    if (sendIs) {
-        String isPkt = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) + ",TCPIP*:" + String(info);
-        okIs = (aprsClient.println(isPkt) > 0);
-        DebugLog::recordIsTx(okIs, isPkt.c_str());
     }
 
     if (okRf || okIs) {
@@ -882,27 +941,27 @@ bool TransportManager::sendAprsMessagePacket(const char* addressee, const char* 
     char payload[128];
     snprintf(payload, sizeof(payload), ":%s:%s{%02u", paddedDest, text, seqNum);
 
-    bool isUp = (_state->aprsIsConnected && aprsClient.connected());
     bool peerOnRf = wasRecentlyHeardOnRf(addressee);
-
-    bool sendIs = (_state->transportMode != TransportMode::LORA_ONLY) && isUp;
-    // En AUTO_HYBRID: bots/estaciones de internet salen solo por IS; vecinos vistos por RF (o sin IS) salen por RF
-    bool sendRf = (_state->transportMode == TransportMode::LORA_ONLY) ||
-                  (_state->transportMode == TransportMode::AUTO_HYBRID && (!isUp || peerOnRf));
-
     bool okRf = false;
     bool okIs = false;
 
+    // Intenta APRS-IS primero bajo s_netMutex; si falla o se cerro, cae a RF en AUTO_HYBRID
+    bool tryIs = (_state->transportMode != TransportMode::LORA_ONLY) &&
+                 _state->wifiEnabled && _state->aprsIsConnected;
+    if (tryIs) {
+        String isPkt = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) + ",TCPIP*:" + String(payload);
+        okIs = isSendLineLocked(isPkt.c_str(), _state);
+        DebugLog::recordIsTx(okIs, isPkt.c_str());
+    }
+
+    // En AUTO_HYBRID: bots/estaciones de internet salen solo por IS; vecinos vistos por RF (o sin IS) salen por RF
+    bool sendRf = (_state->transportMode == TransportMode::LORA_ONLY) ||
+                  (_state->transportMode == TransportMode::AUTO_HYBRID && (!okIs || peerOnRf));
     if (sendRf) {
         const char* path = resolveRfPath(_config, _state, false);
         String rfPkt = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) +
                        "," + String(path) + ":" + String(payload);
         okRf = transmitLoraAx25(rfPkt);
-    }
-    if (sendIs) {
-        String isPkt = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) + ",TCPIP*:" + String(payload);
-        okIs = (aprsClient.println(isPkt) > 0);
-        DebugLog::recordIsTx(okIs, isPkt.c_str());
     }
     return (okRf || okIs);
 }
@@ -1022,20 +1081,27 @@ void TransportManager::loopRadio() {
 }
 
 void TransportManager::loopNetwork() {
-    if (!_state->wifiEnabled) return;
-
-    static bool prevWifiConn = false;
-    static bool prevIsConn = false;
+    if (!_state->wifiEnabled || !s_netMutex) return;
 
     uint32_t now = millis();
     if (WiFi.status() != WL_CONNECTED) {
-        if (prevWifiConn) {
-            prevWifiConn = false;
-            DebugLog::log(DebugCat::IS, true, "WiFi desconectado");
+        bool logDrop = false;
+        if (s_prevWifiConn) {
+            s_prevWifiConn = false;
+            logDrop = true;
+        }
+        if (s_prevIsConn || _state->aprsIsConnected) {
+            if (xSemaphoreTake(s_netMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+                resetAprsClientLocked();
+                xSemaphoreGive(s_netMutex);
+            }
         }
         _state->wifiConnected = false;
         _state->aprsIsConnected = false;
-        prevIsConn = false;
+        s_prevIsConn = false;
+        if (logDrop) {
+            DebugLog::log(DebugCat::IS, true, "WiFi desconectado");
+        }
 
         if (now - _lastWifiAttemptMs > 12000UL) {
             _lastWifiAttemptMs = now;
@@ -1053,16 +1119,21 @@ void TransportManager::loopNetwork() {
 
     _state->wifiConnected = true;
     _state->wifiRssi = (int8_t)WiFi.RSSI();
-    if (!prevWifiConn) {
-        prevWifiConn = true;
+    if (!s_prevWifiConn) {
+        s_prevWifiConn = true;
         DebugLog::logf(DebugCat::IS, false, "WiFi OK S%u %ddBm",
                        _state->activeWifiSlot + 1, _state->wifiRssi);
     }
 
     if (_state->transportMode == TransportMode::LORA_ONLY) {
-        if (aprsClient.connected()) aprsClient.stop();
+        if (s_prevIsConn || _state->aprsIsConnected) {
+            if (xSemaphoreTake(s_netMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+                resetAprsClientLocked();
+                xSemaphoreGive(s_netMutex);
+            }
+        }
         _state->aprsIsConnected = false;
-        prevIsConn = false;
+        s_prevIsConn = false;
         return;
     }
 
@@ -1070,44 +1141,140 @@ void TransportManager::loopNetwork() {
         return;
     }
 
+    // 1. Chequeo de estado, reconexion y keepalive bajo s_netMutex (logs siempre fuera del mutex)
+    bool needConnect = false;
+    bool logIsLost = false;
+    bool logPingFail = false;
+
+    if (xSemaphoreTake(s_netMutex, pdMS_TO_TICKS(150)) != pdTRUE) {
+        return;
+    }
+
+    if (!_state->wifiEnabled || _state->transportMode == TransportMode::LORA_ONLY) {
+        resetAprsClientLocked();
+        _state->aprsIsConnected = false;
+        s_prevIsConn = false;
+        xSemaphoreGive(s_netMutex);
+        return;
+    }
+
     if (!aprsClient.connected()) {
-        if (prevIsConn) {
-            prevIsConn = false;
-            DebugLog::log(DebugCat::IS, true, "APRS-IS desconectado");
+        resetAprsClientLocked();
+        if (s_prevIsConn) {
+            s_prevIsConn = false;
+            logIsLost = true;
         }
         _state->aprsIsConnected = false;
         if (now - _lastAprsIsAttemptMs > 10000UL) {
             _lastAprsIsAttemptMs = now;
-            const char* server = _config ? _config->getAprsIsServer(_state->aprsIsServerIdx) : "rotate.aprs2.net";
-            if (aprsClient.connect(server, APRSIS_PORT, 3000)) {
-                double fLat = _state->hasValidPosition ? _state->lat : _state->manualLat;
-                double fLon = _state->hasValidPosition ? _state->lon : _state->manualLon;
-                char login[144];
-                snprintf(login, sizeof(login), "user %s pass %u vers CA3EAP-T-Deck %s filter r/%.3f/%.3f/%d",
-                         _state->activeCallsign, _state->aprsPasscode, FW_VERSION, fLat, fLon, APRSIS_FILTER_KM);
-                aprsClient.println(login);
-                _state->aprsIsConnected = true;
-                prevIsConn = true;
-                _lastAprsIsPingMs = now;
-                DebugLog::logf(DebugCat::IS, false, "IS OK %s", server);
-            } else {
-                DebugLog::logf(DebugCat::IS, true, "IS FAIL %s", server);
+            needConnect = true;
+        }
+    } else {
+        _state->aprsIsConnected = true;
+        if (now - _lastAprsIsPingMs > 45000UL) {
+            _lastAprsIsPingMs = now;
+            const char* ping = "# CA3EAP T-Deck keepalive";
+            size_t written = aprsClient.println(ping);
+            if (written < strlen(ping)) {
+                resetAprsClientLocked();
+                _state->aprsIsConnected = false;
+                s_prevIsConn = false;
+                logPingFail = true;
             }
         }
+    }
+
+    if (needConnect) {
+        const char* server = _config ? _config->getAprsIsServer(_state->aprsIsServerIdx) : "rotate.aprs2.net";
+        bool connOk = false;
+        if (aprsClient.connect(server, APRSIS_PORT, 2000)) {
+            double fLat = _state->hasValidPosition ? _state->lat : _state->manualLat;
+            double fLon = _state->hasValidPosition ? _state->lon : _state->manualLon;
+            char login[144];
+            snprintf(login, sizeof(login), "user %s pass %u vers CA3EAP-T-Deck %s filter r/%.3f/%.3f/%d",
+                     _state->activeCallsign, _state->aprsPasscode, FW_VERSION, fLat, fLon, APRSIS_FILTER_KM);
+            size_t written = aprsClient.println(login);
+            if (written >= strlen(login)) {
+                s_isLineLen = 0;
+                s_isLineOverflow = false;
+                _state->aprsIsConnected = true;
+                s_prevIsConn = true;
+                _lastAprsIsPingMs = millis();
+                connOk = true;
+            } else {
+                resetAprsClientLocked();
+            }
+        } else {
+            resetAprsClientLocked();
+        }
+        xSemaphoreGive(s_netMutex);
+        if (logIsLost) {
+            DebugLog::log(DebugCat::IS, true, "APRS-IS desconectado");
+        }
+        DebugLog::logf(DebugCat::IS, !connOk, "IS %s %s", connOk ? "OK" : "FAIL", server);
         return;
     }
 
-    _state->aprsIsConnected = true;
-    if (now - _lastAprsIsPingMs > 45000UL) {
-        _lastAprsIsPingMs = now;
-        aprsClient.println("# CA3EAP T-Deck keepalive");
+    xSemaphoreGive(s_netMutex);
+
+    if (logIsLost) {
+        DebugLog::log(DebugCat::IS, true, "APRS-IS desconectado");
+        return;
+    }
+    if (logPingFail) {
+        DebugLog::log(DebugCat::IS, true, "APRS-IS keepalive ERR");
+        return;
+    }
+    if (!_state->aprsIsConnected) {
+        return;
     }
 
-    while (aprsClient.available()) {
-        String line = aprsClient.readStringUntil('\n');
-        line.trim();
-        if (line.length() > 0 && !line.startsWith("#")) {
-            processIncomingAprsLine(line, true, 0, 0.0f);
+    // 2. Lectura byte-a-byte no bloqueante (hasta 8 lineas por ciclo; libera s_netMutex antes de procesar)
+    for (int lineIter = 0; lineIter < 8; lineIter++) {
+        bool gotLine = false;
+        String lineOut;
+
+        if (xSemaphoreTake(s_netMutex, pdMS_TO_TICKS(100)) != pdTRUE) break;
+        if (!_state->wifiEnabled || _state->transportMode == TransportMode::LORA_ONLY ||
+            !_state->aprsIsConnected || !aprsClient.connected()) {
+            resetAprsClientLocked();
+            _state->aprsIsConnected = false;
+            s_prevIsConn = false;
+            xSemaphoreGive(s_netMutex);
+            break;
+        }
+
+        while (aprsClient.available() > 0) {
+            int b = aprsClient.read();
+            if (b < 0) break;
+            char ch = (char)b;
+            if (ch == '\r') continue;
+            if (ch == '\n') {
+                if (!s_isLineOverflow && s_isLineLen > 0) {
+                    s_isLineBuf[s_isLineLen] = '\0';
+                    lineOut = String(s_isLineBuf);
+                    gotLine = true;
+                }
+                s_isLineLen = 0;
+                s_isLineOverflow = false;
+                if (gotLine) break;
+                continue;
+            }
+            if (!s_isLineOverflow) {
+                if (s_isLineLen + 1 < sizeof(s_isLineBuf)) {
+                    s_isLineBuf[s_isLineLen++] = ch;
+                } else {
+                    s_isLineOverflow = true;
+                    s_isLineLen = 0;
+                }
+            }
+        }
+        xSemaphoreGive(s_netMutex);
+
+        if (!gotLine) break;
+        lineOut.trim();
+        if (lineOut.length() > 0 && !lineOut.startsWith("#")) {
+            processIncomingAprsLine(lineOut, true, 0, 0.0f);
         }
     }
 }
@@ -1204,6 +1371,7 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
             _store->recordIncoming(sender.c_str(), msgBody.c_str(), rxSeq);
             _state->unreadMessages++;
             strncpy(_state->lastMsgSender, sender.c_str(), sizeof(_state->lastMsgSender) - 1);
+            _state->lastMsgSender[sizeof(_state->lastMsgSender) - 1] = '\0';
             _state->hasNewIncomingMsg = true;
 
             if (rxMsgId.length() > 0) {
@@ -1217,10 +1385,10 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
                     String ackRf = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) +
                                    "," + String(DEFAULT_APRS_PATH) + ":" + ackPayload;
                     transmitLoraAx25(ackRf);
-                } else if (_state->aprsIsConnected && aprsClient.connected()) {
+                } else if (_state->wifiEnabled && _state->aprsIsConnected) {
                     String ackIs = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) +
                                    ",TCPIP*:" + ackPayload;
-                    bool okIs = (aprsClient.println(ackIs) > 0);
+                    bool okIs = isSendLineLocked(ackIs.c_str(), _state);
                     DebugLog::recordIsTx(okIs, ackIs.c_str());
                 }
             }

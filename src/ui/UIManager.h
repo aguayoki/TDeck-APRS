@@ -117,8 +117,8 @@ private:
     uint8_t _mapZoom = 14;
     int32_t _mapPanX = 0;
     int32_t _mapPanY = 0;
-    TileCacheSlot _tileCache[4];
-    MissingTileEntry _missingTiles[8];
+    TileCacheSlot _tileCache[6];     // 3 columnas x 2 filas (cubre 320x180 en cualquier offset)
+    MissingTileEntry _missingTiles[12];
     VisibleMapPin _visiblePins[24];
     uint8_t _visiblePinCount = 0;
     char _selectedMapCallsign[12] = "";
@@ -201,6 +201,10 @@ private:
     void startEditingSetting();
     void commitEditingSetting();
 
+    bool matchesStationFilter(const StationInfo& st) const;
+    const char* getStationFilterShortName() const;
+    const char* getStationFilterLongName() const;
+    void cycleStationFilter(int delta);
     size_t getFilteredStationCount();
     bool getFilteredStation(size_t filteredIdx, StationInfo& out);
 
