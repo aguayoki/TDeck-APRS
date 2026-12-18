@@ -27,6 +27,8 @@
 #define KEYBOARD_I2C_ADDR   0x55
 #define KEYBOARD_BL_CMD     0x01
 #define TOUCH_I2C_ADDR      0x5D
+#define TOUCH_I2C_ADDR_ALT  0x14
+#define TOUCH_INT_PIN       16  // Solo lectura pasiva (INPUT) para diagnostico; nunca se fuerza OUTPUT
 
 // Trackball (Sensores Hall)
 #define TRACKBALL_UP        3

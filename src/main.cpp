@@ -26,6 +26,53 @@ AudioManager audioMgr;
 UIManager uiMgr;
 TinyGPSPlus gps;
 
+static char s_earlyI2cBuf[48] = "";
+static int s_earlyI2cCount = 0;
+#ifdef TOUCH_INT_PIN
+static int s_earlyTouchInt = -1;
+#endif
+
+static void scanI2cToBuf(char* out, size_t outSize, int& outCount) {
+    outCount = 0;
+    if (!out || outSize == 0) return;
+    out[0] = '\0';
+    size_t pos = 0;
+
+    for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
+        Wire.beginTransmission(addr);
+        if (Wire.endTransmission() == 0) {
+            outCount++;
+            int n = snprintf(out + pos, outSize - pos,
+                             "%s%02X", (pos > 0) ? " " : "", addr);
+            if (n > 0 && (pos + (size_t)n) < outSize) {
+                pos += (size_t)n;
+            }
+        }
+    }
+}
+
+static void logI2cDiagnostics() {
+    DebugLog::logf(DebugCat::SYS, (s_earlyI2cCount < 2),
+                   "I2C@500(%d): %s",
+                   s_earlyI2cCount,
+                   (s_earlyI2cCount > 0) ? s_earlyI2cBuf : "none");
+
+    char bootBuf[48];
+    int bootCount = 0;
+    scanI2cToBuf(bootBuf, sizeof(bootBuf), bootCount);
+    DebugLog::logf(DebugCat::SYS, (bootCount < 2),
+                   "I2C@boot(%d): %s",
+                   bootCount,
+                   (bootCount > 0) ? bootBuf : "none");
+
+#ifdef TOUCH_INT_PIN
+    int bootInt = digitalRead(TOUCH_INT_PIN);
+    DebugLog::logf(DebugCat::SYS, false,
+                   "TOUCH_INT G%d e=%d b=%d",
+                   TOUCH_INT_PIN, s_earlyTouchInt, bootInt);
+#endif
+}
+
 void formatLocalTimeFromUtc(int hourUtc, int minUtc, int8_t offsetHours, char* out, size_t len) {
     int localH = (hourUtc + offsetHours) % 24;
     if (localH < 0) localH += 24;
@@ -152,8 +199,18 @@ void setup() {
     pinMode(LORA_CS_PIN, OUTPUT); digitalWrite(LORA_CS_PIN, HIGH);
     pinMode(SD_CS_PIN, OUTPUT);   digitalWrite(SD_CS_PIN, HIGH);
 
+#ifdef TOUCH_INT_PIN
+    pinMode(TOUCH_INT_PIN, INPUT);
+    s_earlyTouchInt = digitalRead(TOUCH_INT_PIN);
+#endif
+
     Serial.begin(115200);
     Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+    Wire.setClock(100000);
+    Wire.setTimeOut(50);
+
+    // Captura temprana del bus I2C antes de montar UI/SD (se vuelca a DebugLog al final)
+    scanI2cToBuf(s_earlyI2cBuf, sizeof(s_earlyI2cBuf), s_earlyI2cCount);
 
     spiMutex = xSemaphoreCreateMutex();
     msgStore.begin();
@@ -197,6 +254,7 @@ void setup() {
                    (unsigned long)sysState.gpsBaudRate, sysState.gpsBaudMode);
     DebugLog::logf(DebugCat::SYS, !sysState.sdMounted, "SD: %s | Call: %s",
                    sysState.sdMounted ? "OK" : "NO", sysState.activeCallsign);
+    logI2cDiagnostics();
 
     msgStore.bindSd(spiMutex, sysState.sdMounted);
     mapMgr.begin(spiMutex);

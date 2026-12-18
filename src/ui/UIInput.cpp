@@ -2,6 +2,129 @@
 #include "pin_config.h"
 #include <Wire.h>
 
+static uint8_t s_touchAddr = 0;
+static uint32_t s_lastTouchPollMs = 0;
+static uint32_t s_lastTouchProbeMs = 0;
+static uint8_t s_touchProbeCount = 0;
+static uint8_t s_touchFailStreak = 0;
+
+static bool readGt911Info(uint8_t addr, char* outId, size_t outLen,
+                          uint16_t& outFw, uint16_t& outXMax, uint16_t& outYMax,
+                          uint8_t& outInitStatus, bool& outHasStatus) {
+    outId[0] = '\0';
+    outFw = 0;
+    outXMax = 0;
+    outYMax = 0;
+    outInitStatus = 0;
+    outHasStatus = false;
+
+    Wire.beginTransmission(addr);
+    Wire.write(0x81);
+    Wire.write(0x40);
+    if (Wire.endTransmission() != 0) return false;
+
+    uint8_t got = Wire.requestFrom(addr, (uint8_t)10);
+    if (got < 4) return false;
+
+    uint8_t buf[10] = {0};
+    for (uint8_t i = 0; i < got && i < 10; i++) {
+        buf[i] = Wire.read();
+    }
+
+    size_t pos = 0;
+    for (int i = 0; i < 4 && pos + 1 < outLen; i++) {
+        unsigned char ch = buf[i];
+        if (ch >= 32 && ch <= 126) outId[pos++] = (char)ch;
+    }
+    outId[pos] = '\0';
+
+    if (got >= 6) {
+        outFw = (uint16_t)buf[4] | ((uint16_t)buf[5] << 8);
+    }
+    if (got >= 10) {
+        outXMax = (uint16_t)buf[6] | ((uint16_t)buf[7] << 8);
+        outYMax = (uint16_t)buf[8] | ((uint16_t)buf[9] << 8);
+    }
+
+    Wire.beginTransmission(addr);
+    Wire.write(0x81);
+    Wire.write(0x4E);
+    if (Wire.endTransmission() == 0 &&
+        Wire.requestFrom(addr, (uint8_t)1) == 1 &&
+        Wire.available()) {
+        outInitStatus = Wire.read();
+        outHasStatus = true;
+    }
+
+    return true;
+}
+
+static bool probeTouchController(uint32_t now) {
+    uint32_t retryMs = (s_touchProbeCount < 10) ? 1000UL : 3000UL;
+    if (s_lastTouchProbeMs != 0 && (now - s_lastTouchProbeMs < retryMs)) {
+        return false;
+    }
+    s_lastTouchProbeMs = now;
+    if (s_touchProbeCount < 255) s_touchProbeCount++;
+
+    const uint8_t candidates[2] = { TOUCH_I2C_ADDR, TOUCH_I2C_ADDR_ALT };
+    uint8_t errs[2] = { 0xFF, 0xFF };
+
+    for (uint8_t i = 0; i < 2; i++) {
+        uint8_t addr = candidates[i];
+        Wire.beginTransmission(addr);
+        errs[i] = Wire.endTransmission();
+        if (errs[i] != 0) continue;
+
+        char pid[8];
+        uint16_t fw = 0, xMax = 0, yMax = 0;
+        uint8_t initStatus = 0;
+        bool hasStatus = false;
+        bool hasInfo = readGt911Info(addr, pid, sizeof(pid), fw, xMax, yMax, initStatus, hasStatus);
+
+        s_touchAddr = addr;
+        s_touchFailStreak = 0;
+
+        if (hasInfo && pid[0] != '\0') {
+            DebugLog::logf(DebugCat::SYS, false,
+                           "Touch OK @0x%02X ID:%s FW:%04X i%u",
+                           addr, pid, fw, s_touchProbeCount);
+        } else {
+            DebugLog::logf(DebugCat::SYS, false,
+                           "Touch ACK @0x%02X i%u", addr, s_touchProbeCount);
+        }
+
+        if (hasInfo && (xMax > 0 || yMax > 0 || hasStatus)) {
+#ifdef TOUCH_INT_PIN
+            DebugLog::logf(DebugCat::SYS, false,
+                           "Touch %ux%u S:0x%02X I:%d",
+                           xMax, yMax, initStatus, digitalRead(TOUCH_INT_PIN));
+#else
+            DebugLog::logf(DebugCat::SYS, false,
+                           "Touch %ux%u S:0x%02X",
+                           xMax, yMax, initStatus);
+#endif
+        }
+
+        // Solo limpia el flag de toque listo si venia pegado en bit 7
+        if (hasStatus && (initStatus & 0x80)) {
+            Wire.beginTransmission(addr);
+            Wire.write(0x81);
+            Wire.write(0x4E);
+            Wire.write(0x00);
+            Wire.endTransmission();
+        }
+        return true;
+    }
+
+    if (s_touchProbeCount == 1 || s_touchProbeCount == 5 || (s_touchProbeCount % 20 == 0)) {
+        DebugLog::logf(DebugCat::SYS, true,
+                       "Touch NO (e5D:%u e14:%u) i%u",
+                       errs[0], errs[1], s_touchProbeCount);
+    }
+    return false;
+}
+
 static const char* getBeaconFailReason(const SystemState* st) {
     if (!st->hasValidPosition) return "Sin ubicacion valida";
     if (st->transportMode == TransportMode::LORA_ONLY && !st->loraEnabled) {
@@ -644,32 +767,77 @@ void UIManager::pollTrackball() {
 }
 
 void UIManager::pollTouch() {
-    Wire.beginTransmission(TOUCH_I2C_ADDR);
+    uint32_t now = millis();
+    if (now - s_lastTouchPollMs < 15) return;
+    s_lastTouchPollMs = now;
+
+    if (s_touchAddr == 0) {
+        if (!probeTouchController(now)) return;
+    }
+
+    Wire.beginTransmission(s_touchAddr);
     Wire.write(0x81);
     Wire.write(0x4E);
-    if (Wire.endTransmission() != 0) return;
+    uint8_t txErr = Wire.endTransmission();
+    if (txErr != 0) {
+        if (++s_touchFailStreak >= 10) {
+            DebugLog::logf(DebugCat::SYS, true,
+                           "Touch err%u @0x%02X -> rescan", txErr, s_touchAddr);
+            s_touchAddr = 0;
+            s_touchFailStreak = 0;
+            s_lastTouchProbeMs = now;
+        }
+        return;
+    }
 
-    Wire.requestFrom((uint8_t)TOUCH_I2C_ADDR, (uint8_t)1);
-    if (!Wire.available()) return;
+    if (Wire.requestFrom(s_touchAddr, (uint8_t)1) < 1 || !Wire.available()) {
+        if (++s_touchFailStreak >= 10) {
+            DebugLog::logf(DebugCat::SYS, true,
+                           "Touch sin resp @0x%02X -> rescan", s_touchAddr);
+            s_touchAddr = 0;
+            s_touchFailStreak = 0;
+            s_lastTouchProbeMs = now;
+        }
+        return;
+    }
+
     uint8_t status = Wire.read();
-    uint8_t points = status & 0x0F;
+    if (status == 0xFF) {
+        if (++s_touchFailStreak >= 10) {
+            DebugLog::logf(DebugCat::SYS, true,
+                           "Touch 0xFF @0x%02X -> rescan", s_touchAddr);
+            s_touchAddr = 0;
+            s_touchFailStreak = 0;
+            s_lastTouchProbeMs = now;
+        }
+        return;
+    }
 
-    if ((status & 0x80) && points > 0) {
-        Wire.beginTransmission(TOUCH_I2C_ADDR);
+    s_touchFailStreak = 0;
+
+    // Sin evento pendiente: no martillar 0x814E = 0x00 sobre el bus compartido
+    if ((status & 0x80) == 0) {
+        return;
+    }
+
+    uint8_t points = status & 0x0F;
+    if (points > 0 && points <= 5) {
+        Wire.beginTransmission(s_touchAddr);
         Wire.write(0x81);
         Wire.write(0x50);
-        Wire.endTransmission();
-
-        Wire.requestFrom((uint8_t)TOUCH_I2C_ADDR, (uint8_t)4);
-        if (Wire.available() == 4) {
-            uint16_t rawX = Wire.read() | (Wire.read() << 8);
-            uint16_t rawY = Wire.read() | (Wire.read() << 8);
+        if (Wire.endTransmission() == 0 &&
+            Wire.requestFrom(s_touchAddr, (uint8_t)4) == 4) {
+            uint8_t xb0 = Wire.read();
+            uint8_t xb1 = Wire.read();
+            uint8_t yb0 = Wire.read();
+            uint8_t yb1 = Wire.read();
+            uint16_t rawX = (uint16_t)xb0 | ((uint16_t)xb1 << 8);
+            uint16_t rawY = (uint16_t)yb0 | ((uint16_t)yb1 << 8);
             int tx = rawY;
             int ty = 240 - rawX;
 
             static uint32_t lastTouch = 0;
             static uint32_t lastLockNoticeMs = 0;
-            uint32_t now = millis();
 
             if (now - lastTouch > 260) {
                 lastTouch = now;
@@ -983,7 +1151,8 @@ void UIManager::pollTouch() {
         }
     }
 
-    Wire.beginTransmission(TOUCH_I2C_ADDR);
+    // Limpiar el flag de buffer listo solo cuando bit 7 estaba activo
+    Wire.beginTransmission(s_touchAddr);
     Wire.write(0x81);
     Wire.write(0x4E);
     Wire.write(0x00);
