@@ -430,8 +430,27 @@
           <label>SSID por Modo</label>
           <select id="cfgAutoSsid">
             <option value="false">Fijo (usar indicativo exacto)</option>
-            <option value="true">Auto (-7/-8/-9/-10)</option>
+            <option value="true">Por modo (personalizable 0..15)</option>
           </select>
+        </div>
+      </div>
+
+      <div id="modeSsidsWrap" class="row" style="display:none; grid-template-columns:repeat(4,1fr); gap:6px;">
+        <div>
+          <label>Caminar</label>
+          <select id="cfgSsidWalk"></select>
+        </div>
+        <div>
+          <label>Bicicleta</label>
+          <select id="cfgSsidBike"></select>
+        </div>
+        <div>
+          <label>Conducir</label>
+          <select id="cfgSsidDrive"></select>
+        </div>
+        <div>
+          <label>Est. Fija</label>
+          <select id="cfgSsidFixed"></select>
         </div>
       </div>
 
@@ -1335,6 +1354,10 @@
       importFromWeb: true,
       callsign: call,
       autoSsidByMode: document.getElementById('cfgAutoSsid').value === 'true',
+      ssidWalk: parseInt(document.getElementById('cfgSsidWalk').value, 10) || 0,
+      ssidBike: parseInt(document.getElementById('cfgSsidBike').value, 10) || 0,
+      ssidDrive: parseInt(document.getElementById('cfgSsidDrive').value, 10) || 0,
+      ssidFixed: parseInt(document.getElementById('cfgSsidFixed').value, 10) || 0,
       comment: document.getElementById('cfgComment').value.trim() || 'CA3EAP T-Deck APRS Hybrid',
       positionMode: parseInt(document.getElementById('cfgPosMode').value, 10),
       manualLat: lat,
@@ -1367,6 +1390,11 @@
     if (!cfg) return;
     if (cfg.callsign) document.getElementById('cfgCallsign').value = cfg.callsign;
     if (typeof cfg.autoSsidByMode === 'boolean') document.getElementById('cfgAutoSsid').value = String(cfg.autoSsidByMode);
+    if (typeof cfg.ssidWalk === 'number')  document.getElementById('cfgSsidWalk').value  = String(Math.max(0, Math.min(15, Math.round(cfg.ssidWalk))));
+    if (typeof cfg.ssidBike === 'number')  document.getElementById('cfgSsidBike').value  = String(Math.max(0, Math.min(15, Math.round(cfg.ssidBike))));
+    if (typeof cfg.ssidDrive === 'number') document.getElementById('cfgSsidDrive').value = String(Math.max(0, Math.min(15, Math.round(cfg.ssidDrive))));
+    if (typeof cfg.ssidFixed === 'number') document.getElementById('cfgSsidFixed').value = String(Math.max(0, Math.min(15, Math.round(cfg.ssidFixed))));
+    updateModeSsidsVisibility();
     if (cfg.comment) document.getElementById('cfgComment').value = cfg.comment;
     if (typeof cfg.positionMode === 'number') document.getElementById('cfgPosMode').value = String(cfg.positionMode);
     if (typeof cfg.manualLat === 'number') document.getElementById('cfgLat').value = cfg.manualLat.toFixed(5);
@@ -2544,6 +2572,39 @@
   // =========================================================================
   // INICIALIZACIÓN (RECUPERAR PREFERENCIAS LOCALSTORAGE Y RENDERIZAR MAPA)
   // =========================================================================
+  function populateSsidSelectors() {
+    const defaults = [
+      ['cfgSsidWalk', 7],
+      ['cfgSsidBike', 8],
+      ['cfgSsidDrive', 9],
+      ['cfgSsidFixed', 10]
+    ];
+    for (const [id, defVal] of defaults) {
+      const sel = document.getElementById(id);
+      if (!sel) continue;
+      sel.innerHTML = '';
+      for (let s = 0; s <= 15; s++) {
+        const opt = document.createElement('option');
+        opt.value = String(s);
+        opt.textContent = (s === 0) ? '0 (Base)' : `-${s}`;
+        sel.appendChild(opt);
+      }
+      sel.value = String(defVal);
+    }
+  }
+
+  function updateModeSsidsVisibility() {
+    const wrap = document.getElementById('modeSsidsWrap');
+    const sel = document.getElementById('cfgAutoSsid');
+    if (wrap && sel) {
+      wrap.style.display = (sel.value === 'true') ? 'grid' : 'none';
+    }
+  }
+
+  document.getElementById('cfgAutoSsid').addEventListener('change', updateModeSsidsVisibility);
+
+  populateSsidSelectors();
+  updateModeSsidsVisibility();
   document.getElementById('chkOsmRefPreview').checked = (location.protocol === 'file:');
   populateLayerSelectors();
   updateLayersStatusBadge();

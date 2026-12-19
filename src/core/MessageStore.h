@@ -13,6 +13,7 @@ public:
     void refreshDistances(double myLat, double myLon);
     size_t getStationCount();
     bool getStation(size_t idx, StationInfo& out);
+    void markStationCanMessage(const char* callsign);
     bool findStation(const char* callsign, StationInfo& out);
     bool getLatestStationBySource(bool viaInternet, StationInfo& out);
 

@@ -15,12 +15,26 @@ static bool s_prevIsConn = false;
 static char s_isLineBuf[256];
 static size_t s_isLineLen = 0;
 static bool s_isLineOverflow = false;
+static char s_isLoggedCallsign[12] = "";
+static portMUX_TYPE s_txAnimMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool loraRxFlag = false;
+
+static void signalTxAnim(SystemState* state, uint8_t kind, uint8_t chanMask, bool ok) {
+    if (!state) return;
+    uint32_t now = millis();
+    portENTER_CRITICAL(&s_txAnimMux);
+    state->txAnimStartMs = now;
+    state->txAnimUntilMs = now + 1600UL;
+    state->txAnimKind = ok ? kind : 3; // 1=TX normal (arriba), 2=TX ACK (abajo), 3=ERR (X)
+    state->txAnimChan = chanMask;      // bit0=RF, bit1=APRS-IS
+    portEXIT_CRITICAL(&s_txAnimMux);
+}
 
 static void resetAprsClientLocked() {
     aprsClient.stop();
     s_isLineLen = 0;
     s_isLineOverflow = false;
+    s_isLoggedCallsign[0] = '\0';
 }
 
 static bool isSendLineLocked(const char* line, SystemState* state) {
@@ -92,6 +106,29 @@ static void copyUpperCall(const char* in, char* out, size_t outLen) {
         i++;
     }
     out[i] = '\0';
+}
+
+static void extractRootCall(const char* in, char* out, size_t outLen) {
+    copyUpperCall(in, out, outLen);
+    char* dash = strchr(out, '-');
+    if (dash) *dash = '\0';
+}
+
+// Bots conocidos (kQuickBots + prefijos de servicio ya soportados en MessageStore).
+// Permite mantener canMessage=true aunque balicen con '!' o '/' en vez de '=' o '@'.
+static bool isKnownMessagingBot(const char* call) {
+    if (!call || call[0] == '\0') return false;
+    static const char* const kExactBots[] = {
+        "CA2RXU-15", "CA3EAP-12", "SMSGTE", "WXBOT", "WHO-IS", "ANSRVR"
+    };
+    for (size_t i = 0; i < sizeof(kExactBots) / sizeof(kExactBots[0]); i++) {
+        if (strcasecmp(call, kExactBots[i]) == 0) return true;
+    }
+    if (strncasecmp(call, "WXBOT-", 6) == 0)  return true;
+    if (strncasecmp(call, "SMSGTE-", 7) == 0) return true;
+    if (strncasecmp(call, "ANSRVR-", 7) == 0) return true;
+    if (strncasecmp(call, "WHO-IS-", 7) == 0) return true;
+    return false;
 }
 
 static void markHeardOnRf(const char* call) {
@@ -917,12 +954,20 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
         okRf = transmitLoraAx25(packet);
     }
 
+    uint8_t okMask = (okRf ? 0x01 : 0x00) | (okIs ? 0x02 : 0x00);
+    uint8_t attemptMask = (sendRf ? 0x01 : 0x00) | (tryIs ? 0x02 : 0x00);
+    if (attemptMask == 0) {
+        attemptMask = (_state->transportMode == TransportMode::WIFI_IS) ? 0x02 : 0x01;
+    }
+
     if (okRf || okIs) {
+        signalTxAnim(_state, 1, okMask, true);
         _lastBeaconMs = millis();
         _lastBeaconLat = _state->lat;
         _lastBeaconLon = _state->lon;
         _lastBeaconHeading = _state->lastValidHeading;
     } else {
+        signalTxAnim(_state, 1, attemptMask, false);
         DebugLog::logf(DebugCat::SYS, true, "Baliza fallida (modo=%d L=%d IS=%d)",
                        (int)_state->transportMode,
                        (int)_state->loraEnabled,
@@ -963,6 +1008,12 @@ bool TransportManager::sendAprsMessagePacket(const char* addressee, const char* 
                        "," + String(path) + ":" + String(payload);
         okRf = transmitLoraAx25(rfPkt);
     }
+    uint8_t okMask = (okRf ? 0x01 : 0x00) | (okIs ? 0x02 : 0x00);
+    uint8_t attemptMask = (sendRf ? 0x01 : 0x00) | (tryIs ? 0x02 : 0x00);
+    if (attemptMask == 0) {
+        attemptMask = (_state->transportMode == TransportMode::WIFI_IS) ? 0x02 : 0x01;
+    }
+    signalTxAnim(_state, 1, (okRf || okIs) ? okMask : attemptMask, (okRf || okIs));
     return (okRf || okIs);
 }
 
@@ -1145,6 +1196,7 @@ void TransportManager::loopNetwork() {
     bool needConnect = false;
     bool logIsLost = false;
     bool logPingFail = false;
+    bool logCallChange = false;
 
     if (xSemaphoreTake(s_netMutex, pdMS_TO_TICKS(150)) != pdTRUE) {
         return;
@@ -1169,6 +1221,15 @@ void TransportManager::loopNetwork() {
             _lastAprsIsAttemptMs = now;
             needConnect = true;
         }
+    } else if (s_isLoggedCallsign[0] != '\0' &&
+               strcasecmp(s_isLoggedCallsign, _state->activeCallsign) != 0) {
+        // Cambio de indicativo/SSID activo: reconectar APRS-IS con la nueva identidad
+        resetAprsClientLocked();
+        _state->aprsIsConnected = false;
+        s_prevIsConn = false;
+        _lastAprsIsAttemptMs = now;
+        needConnect = true;
+        logCallChange = true;
     } else {
         _state->aprsIsConnected = true;
         if (now - _lastAprsIsPingMs > 45000UL) {
@@ -1190,13 +1251,35 @@ void TransportManager::loopNetwork() {
         if (aprsClient.connect(server, APRSIS_PORT, 2000)) {
             double fLat = _state->hasValidPosition ? _state->lat : _state->manualLat;
             double fLon = _state->hasValidPosition ? _state->lon : _state->manualLon;
-            char login[144];
-            snprintf(login, sizeof(login), "user %s pass %u vers CA3EAP-T-Deck %s filter r/%.3f/%.3f/%d",
-                     _state->activeCallsign, _state->aprsPasscode, FW_VERSION, fLat, fLon, APRSIS_FILTER_KM);
+
+            char rootCall[12];
+            extractRootCall(_state->baseCallsign, rootCall, sizeof(rootCall));
+
+            // Incluye g/ para recibir mensajes dirigidos a nuestro indicativo activo, base y raiz
+            // sin SSID incluso si el bot no emite posicion dentro de APRSIS_FILTER_KM.
+            char gFilter[48];
+            snprintf(gFilter, sizeof(gFilter), "g/%s", _state->activeCallsign);
+            if (_state->baseCallsign[0] != '\0' &&
+                strcasecmp(_state->baseCallsign, _state->activeCallsign) != 0) {
+                size_t cur = strlen(gFilter);
+                snprintf(gFilter + cur, sizeof(gFilter) - cur, "/%s", _state->baseCallsign);
+            }
+            if (rootCall[0] != '\0' &&
+                strcasecmp(rootCall, _state->activeCallsign) != 0 &&
+                strcasecmp(rootCall, _state->baseCallsign) != 0) {
+                size_t cur = strlen(gFilter);
+                snprintf(gFilter + cur, sizeof(gFilter) - cur, "/%s", rootCall);
+            }
+
+            char login[192];
+            snprintf(login, sizeof(login), "user %s pass %u vers CA3EAP-T-Deck %s filter r/%.3f/%.3f/%d %s",
+                     _state->activeCallsign, _state->aprsPasscode, FW_VERSION, fLat, fLon, APRSIS_FILTER_KM, gFilter);
             size_t written = aprsClient.println(login);
             if (written >= strlen(login)) {
                 s_isLineLen = 0;
                 s_isLineOverflow = false;
+                strncpy(s_isLoggedCallsign, _state->activeCallsign, sizeof(s_isLoggedCallsign) - 1);
+                s_isLoggedCallsign[sizeof(s_isLoggedCallsign) - 1] = '\0';
                 _state->aprsIsConnected = true;
                 s_prevIsConn = true;
                 _lastAprsIsPingMs = millis();
@@ -1208,7 +1291,9 @@ void TransportManager::loopNetwork() {
             resetAprsClientLocked();
         }
         xSemaphoreGive(s_netMutex);
-        if (logIsLost) {
+        if (logCallChange) {
+            DebugLog::logf(DebugCat::IS, false, "IS re-login %s", _state->activeCallsign);
+        } else if (logIsLost) {
             DebugLog::log(DebugCat::IS, true, "APRS-IS desconectado");
         }
         DebugLog::logf(DebugCat::IS, !connOk, "IS %s %s", connOk ? "OK" : "FAIL", server);
@@ -1336,13 +1421,22 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
         dest.trim();
         dest.toUpperCase();
 
-        if (dest == String(_state->activeCallsign) || dest == String(_state->baseCallsign)) {
+        char rootCall[12];
+        extractRootCall(_state->baseCallsign, rootCall, sizeof(rootCall));
+        bool destIsMe = (dest == String(_state->activeCallsign)) ||
+                        (dest == String(_state->baseCallsign)) ||
+                        (rootCall[0] != '\0' && dest == String(rootCall));
+
+        if (destIsMe) {
             if (fromInternet) {
                 DebugLog::recordIsRx(rawLine.c_str());
             } else {
                 // Si el mensaje entro por RF (incluso via '}'), recuerda al remitente para responder por RF
                 markHeardOnRf(sender.c_str());
             }
+
+            // Si nos escribe o confirma ACK/REJ, sabemos con certeza que admite mensajeria APRS
+            _store->markStationCanMessage(sender.c_str());
 
             String msgBody = info.substring(11);
             if (msgBody.startsWith("ack")) {
@@ -1384,12 +1478,14 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
                 if (!fromInternet) {
                     String ackRf = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) +
                                    "," + String(DEFAULT_APRS_PATH) + ":" + ackPayload;
-                    transmitLoraAx25(ackRf);
+                    bool okRf = transmitLoraAx25(ackRf);
+                    signalTxAnim(_state, 2, 0x01, okRf);
                 } else if (_state->wifiEnabled && _state->aprsIsConnected) {
                     String ackIs = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) +
                                    ",TCPIP*:" + ackPayload;
                     bool okIs = isSendLineLocked(ackIs.c_str(), _state);
                     DebugLog::recordIsTx(okIs, ackIs.c_str());
+                    signalTxAnim(_state, 2, 0x02, okIs);
                 }
             }
         }
@@ -1608,7 +1704,7 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
     st.rssi = rssi;
     st.snr = snr;
     st.viaInternet = fromInternet;
-    st.canMessage = (dti == '=' || dti == '@');
+    st.canMessage = (dti == '=' || dti == '@') || isKnownMessagingBot(entityName.c_str());
     st.isObject = isObj;
     st.isWx = isWx;
     st.lastSeenMs = millis();

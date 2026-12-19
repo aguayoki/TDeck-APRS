@@ -150,7 +150,7 @@ void UIManager::pollKeyboard() {
     if (Wire.available()) {
         char c = (char)Wire.read();
         if (c != 0) {
-            if (_screenAsleep) {
+            if (_screenAsleep || _pendingDisplayOn) {
                 wakeScreen();
                 return;
             }
@@ -273,7 +273,7 @@ void UIManager::handleCharInput(char c) {
             openChatInbox();
             return;
         }
-        if (c == '@' || c == '\t') {
+        if (c == '\t') {
             startEditingPeer();
             return;
         }
@@ -442,7 +442,7 @@ void UIManager::pollTrackball() {
         if (_prevTbClick == HIGH) {
             clickDownMs = now;
             longPressHandled = false;
-            if (_screenAsleep) {
+            if (_screenAsleep || _pendingDisplayOn) {
                 tbWakeSwallow = true;
                 wakeScreen();
             }
@@ -459,17 +459,22 @@ void UIManager::pollTrackball() {
     bool anyMove = (up != _prevTbUp) || (down != _prevTbDown) ||
                    (left != _prevTbLeft) || (right != _prevTbRight);
 
-    if (anyMove && _screenAsleep) {
+    if (anyMove && (_screenAsleep || _pendingDisplayOn || tbWakeSwallow)) {
         _prevTbUp = up; _prevTbDown = down;
         _prevTbLeft = left; _prevTbRight = right;
+        if (click == HIGH && _prevTbClick == LOW && tbWakeSwallow) {
+            tbWakeSwallow = false;
+            lastClickMs = now;
+        }
         _prevTbClick = click;
-        wakeScreen();
+        if (_screenAsleep || _pendingDisplayOn) wakeScreen();
         return;
     }
 
     if (_state->deviceLocked) {
-        if (click == HIGH && _prevTbClick == LOW) {
+        if (click == HIGH && _prevTbClick == LOW && tbWakeSwallow) {
             tbWakeSwallow = false;
+            lastClickMs = now;
         }
         if (anyMove) {
             _prevTbUp = up; _prevTbDown = down;
@@ -679,6 +684,7 @@ void UIManager::pollTrackball() {
     if (click == HIGH && _prevTbClick == LOW) {
         if (tbWakeSwallow) {
             tbWakeSwallow = false;
+            lastClickMs = now;
             _prevTbClick = click;
             return;
         }
@@ -871,7 +877,7 @@ void UIManager::pollTouch() {
             if (now - lastTouch > 260) {
                 lastTouch = now;
 
-                if (_screenAsleep) {
+                if (_screenAsleep || _pendingDisplayOn) {
                     wakeScreen();
                 } else if (_state->deviceLocked) {
                     if (now - lastLockNoticeMs > 2000) {

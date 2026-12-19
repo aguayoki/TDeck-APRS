@@ -350,6 +350,18 @@ bool MessageStore::getStation(size_t idx, StationInfo& out) {
     return ok;
 }
 
+void MessageStore::markStationCanMessage(const char* callsign) {
+    if (!_mutex || !_stations || !callsign || callsign[0] == '\0') return;
+    if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(30)) != pdTRUE) return;
+    for (size_t i = 0; i < _stationCount; i++) {
+        if (strcasecmp(_stations[i].callsign, callsign) == 0) {
+            _stations[i].canMessage = true;
+            break;
+        }
+    }
+    xSemaphoreGive(_mutex);
+}
+
 bool MessageStore::findStation(const char* callsign, StationInfo& out) {
     if (!_mutex || !_stations) return false;
     bool ok = false;

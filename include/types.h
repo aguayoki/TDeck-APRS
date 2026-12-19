@@ -230,4 +230,10 @@ struct SystemState {
     uint8_t mapZoom;
     volatile bool mapNeedsFetch;
     volatile bool mapTileUpdated;
+
+    uint8_t modeSsids[4];          // 0=base sin sufijo, 1..15=-1..-15 (def {7,8,9,10})
+    volatile uint32_t txAnimStartMs;
+    volatile uint32_t txAnimUntilMs;
+    volatile uint8_t txAnimKind;   // 0=nada, 1=TX (↑), 2=ACK (↓), 3=ERR (×)
+    volatile uint8_t txAnimChan;   // bit0=RF, bit1=APRS-IS
 };

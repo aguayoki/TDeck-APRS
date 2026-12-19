@@ -36,6 +36,10 @@ struct VisibleMapPin {
 enum SettingRowId : uint8_t {
     SET_CALLSIGN = 0,
     SET_AUTO_SSID,
+    SET_SSID_WALK,
+    SET_SSID_BIKE,
+    SET_SSID_DRIVE,
+    SET_SSID_FIXED,
     SET_SYM_WALK,
     SET_SYM_BIKE,
     SET_SYM_DRIVE,

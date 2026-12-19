@@ -421,6 +421,15 @@ void UIManager::update() {
         }
     }
 
+    bool txAnimating = (_state->txAnimKind != 0) && (now < _state->txAnimUntilMs);
+    if (!_needsFullRedraw) {
+        if (txAnimating && (now - _lastRenderMs >= 180)) {
+            _needsFullRedraw = true;
+        } else if (_state->sosActive && (now - _lastRenderMs >= 450)) {
+            _needsFullRedraw = true;
+        }
+    }
+
     if (_debugViewActive && _needsFullRedraw && (now - _lastRenderMs < 120)) return;
     if (!_needsFullRedraw && (now - _lastRenderMs < 1000)) return;
     _lastRenderMs = now;
@@ -511,6 +520,33 @@ void UIManager::drawAprsSymbol(TFT_eSPI& gfx, int x, int y, char sym) {
     gfx.drawBitmap(x, y, bmp, 16, 14, color);
 }
 
+// Dibuja indicador compacto animado dentro de la capsula de transporte (centro ax, interior py+2..py+13)
+static void drawCapsuleTxIcon(TFT_eSprite& gfx, int ax, int py, uint8_t kind, uint8_t phase, uint16_t col) {
+    if (kind == 1) {
+        // Flecha arriba animada (baliza o mensaje saliente)
+        int tipY = py + 6 - (int)(phase & 3); // py+6 .. py+3
+        gfx.drawFastVLine(ax, tipY, 7, col);
+        gfx.drawLine(ax - 3, tipY + 3, ax, tipY, col);
+        gfx.drawLine(ax + 3, tipY + 3, ax, tipY, col);
+        gfx.drawLine(ax - 2, tipY + 3, ax, tipY + 1, col);
+        gfx.drawLine(ax + 2, tipY + 3, ax, tipY + 1, col);
+    } else if (kind == 2) {
+        // Flecha invertida hacia abajo animada (ACK saliente)
+        int tipY = py + 9 + (int)(phase & 3); // py+9 .. py+12
+        gfx.drawFastVLine(ax, tipY - 6, 7, col);
+        gfx.drawLine(ax - 3, tipY - 3, ax, tipY, col);
+        gfx.drawLine(ax + 3, tipY - 3, ax, tipY, col);
+        gfx.drawLine(ax - 2, tipY - 3, ax, tipY - 1, col);
+        gfx.drawLine(ax + 2, tipY - 3, ax, tipY - 1, col);
+    } else {
+        // Fallo de transmision (X)
+        gfx.drawLine(ax - 3, py + 5, ax + 3, py + 11, col);
+        gfx.drawLine(ax - 3, py + 11, ax + 3, py + 5, col);
+        gfx.drawLine(ax - 2, py + 5, ax + 3, py + 10, col);
+        gfx.drawLine(ax - 2, py + 11, ax + 3, py + 6, col);
+    }
+}
+
 void UIManager::drawTopBar(TFT_eSprite& gfx) {
     gfx.setTextSize(1);
 
@@ -549,13 +585,31 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
         gfx.fillRect(lockX + 4, 12, 2, 3, TFT_BLACK);
     }
 
-    // 2. Reloj local (tocar para registrar hora QSO) — centrado real en x=160 (139..181)
+    uint32_t now = millis();
+    uint32_t txStart = _state->txAnimStartMs;
+    uint32_t txUntil = _state->txAnimUntilMs;
+    uint8_t txKind = _state->txAnimKind;
+    uint8_t txChan = _state->txAnimChan;
+    bool txActive = (txKind != 0) && (now < txUntil);
+    uint8_t txPhase = txActive ? (uint8_t)((now - txStart) / 200UL) : 0;
+    bool txFlashHi = txActive && ((txPhase & 1U) == 0);
+
+    // 2. Reloj local (tocar para registrar hora QSO) — en SOS alterna con insignia roja "!SOS!"
     gfx.setTextDatum(MC_DATUM);
-    if (_state->qsoActive) {
-        gfx.drawRoundRect(139, 4, 42, 15, 3, TFT_CYAN);
+    if (_state->sosActive && (((now / 900UL) & 1UL) == 0)) {
+        gfx.fillRoundRect(139, 4, 42, 15, 3, TFT_RED);
+        gfx.drawRoundRect(139, 4, 42, 15, 3, TFT_WHITE);
+        gfx.setTextColor(TFT_WHITE, TFT_RED);
+        gfx.drawString("!SOS!", 160, 12);
+    } else {
+        if (_state->sosActive) {
+            gfx.drawRoundRect(139, 4, 42, 15, 3, TFT_RED);
+        } else if (_state->qsoActive) {
+            gfx.drawRoundRect(139, 4, 42, 15, 3, TFT_CYAN);
+        }
+        gfx.setTextColor(_state->sosActive ? TFT_YELLOW : (_state->qsoActive ? TFT_CYAN : TFT_YELLOW), TFT_BLACK);
+        gfx.drawString(_state->localTimeStr, 160, 12);
     }
-    gfx.setTextColor(_state->qsoActive ? TFT_CYAN : TFT_YELLOW, TFT_BLACK);
-    gfx.drawString(_state->localTimeStr, 160, 12);
     gfx.setTextDatum(TL_DATUM);
 
     // 3. GPS (punto + satelites) anclado junto a la capsula de transporte (px=220)
@@ -567,7 +621,7 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
     int satTextX = px - 3 - satTextW; // ~4 px visuales hasta el borde de la capsula
     int satDotX = satTextX - 6;
 
-    bool nmeaActive = (millis() - _state->lastNmeaMs) < 2500 && _state->nmeaSentences > 0;
+    bool nmeaActive = (now - _state->lastNmeaMs) < 2500 && _state->nmeaSentences > 0;
     uint16_t posDotCol = _state->gpsValid ? TFT_GREEN :
                          (_state->hasValidPosition ? TFT_CYAN :
                          (nmeaActive ? TFT_YELLOW : TFT_RED));
@@ -576,21 +630,58 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
     gfx.setCursor(satTextX, 8);
     gfx.print(satStr);
 
-    // 4. Capsula tactil de Modo de Transporte (x=220..276, w=56, h=16)
+    // 4. Capsula tactil de Modo de Transporte + destello/flecha animada TX/ACK (x=220..276, w=56, h=16)
     int bars = (_state->wifiRssi > -60) ? 3 : (_state->wifiRssi > -75) ? 2 : 1;
+    const int arrowCx = px + 42;
+
+    uint16_t txBg = 0, txBd = 0, txIconCol = TFT_WHITE;
+    if (txActive) {
+        if (txKind == 3) {
+            txBg = txFlashHi ? 0x9000 : 0x4800;
+            txBd = txFlashHi ? TFT_WHITE : TFT_RED;
+            txIconCol = TFT_WHITE;
+        } else if (txChan == 0x01) {
+            txBg = txFlashHi ? 0x04E0 : 0x02A0;
+            txBd = txFlashHi ? TFT_WHITE : TFT_GREEN;
+            txIconCol = txFlashHi ? TFT_WHITE : 0xBFE0;
+        } else if (txChan == 0x02) {
+            txBg = txFlashHi ? 0x02D5 : 0x0013;
+            txBd = txFlashHi ? TFT_WHITE : TFT_CYAN;
+            txIconCol = txFlashHi ? TFT_WHITE : TFT_CYAN;
+        } else {
+            txBg = txFlashHi ? 0x7280 : 0x02F3;
+            txBd = txFlashHi ? TFT_WHITE : TFT_YELLOW;
+            txIconCol = txFlashHi ? TFT_WHITE : TFT_YELLOW;
+        }
+        if (_state->sosActive) {
+            txBd = txFlashHi ? TFT_WHITE : TFT_RED;
+        }
+    }
 
     if (_state->transportMode == TransportMode::LORA_ONLY) {
-        uint16_t bgCol = _state->loraEnabled ? 0x02A0 : 0x8200;
-        uint16_t bdCol = _state->loraEnabled ? TFT_GREEN : TFT_ORANGE;
+        uint16_t bgCol = txActive ? txBg : (_state->loraEnabled ? 0x02A0 : 0x8200);
+        uint16_t bdCol = txActive ? txBd : (_state->loraEnabled ? TFT_GREEN : TFT_ORANGE);
         uint16_t dtCol = _state->loraEnabled ? TFT_GREEN : TFT_RED;
         gfx.fillRoundRect(px, py, pw, ph, 3, bgCol);
         gfx.drawRoundRect(px, py, pw, ph, 3, bdCol);
         gfx.fillCircle(px + 9, py + 8, 2, dtCol);
         gfx.setTextColor(TFT_WHITE, bgCol);
         gfx.setCursor(px + 16, py + 4);
-        gfx.print(_state->loraEnabled ? "RF ON" : "RF SL");
+        if (txActive) {
+            gfx.print("RF");
+            drawCapsuleTxIcon(gfx, arrowCx, py, txKind, txPhase, txIconCol);
+        } else {
+            gfx.print(_state->loraEnabled ? "RF ON" : "RF SL");
+        }
     } else if (_state->transportMode == TransportMode::WIFI_IS) {
-        if (!_state->wifiEnabled) {
+        if (txActive) {
+            gfx.fillRoundRect(px, py, pw, ph, 3, txBg);
+            gfx.drawRoundRect(px, py, pw, ph, 3, txBd);
+            gfx.setTextColor(TFT_WHITE, txBg);
+            gfx.setCursor(px + 9, py + 4);
+            gfx.print("IS");
+            drawCapsuleTxIcon(gfx, arrowCx, py, txKind, txPhase, txIconCol);
+        } else if (!_state->wifiEnabled) {
             gfx.fillRoundRect(px, py, pw, ph, 3, 0x4000);
             gfx.drawRoundRect(px, py, pw, ph, 3, TFT_RED);
             gfx.setTextDatum(MC_DATUM);
@@ -620,7 +711,14 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
         }
     } else {
         // HYBRID (enrutamiento asimetrico: IS + respaldo RF)
-        if (_state->wifiConnected) {
+        if (txActive) {
+            gfx.fillRoundRect(px, py, pw, ph, 3, txBg);
+            gfx.drawRoundRect(px, py, pw, ph, 3, txBd);
+            gfx.setTextColor(TFT_WHITE, txBg);
+            gfx.setCursor(px + 7, py + 4);
+            gfx.print("HYB");
+            drawCapsuleTxIcon(gfx, arrowCx, py, txKind, txPhase, txIconCol);
+        } else if (_state->wifiConnected) {
             uint16_t bgCol = _state->aprsIsConnected ? 0x02F3 : 0x02A0;
             uint16_t bdCol = _state->aprsIsConnected ? TFT_CYAN : TFT_YELLOW;
             uint16_t barCol = _state->aprsIsConnected ? TFT_CYAN : TFT_YELLOW;
@@ -664,7 +762,12 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
     gfx.drawString(batStr, bx + bw / 2, by + bh / 2);
     gfx.setTextDatum(TL_DATUM);
 
-    gfx.drawFastHLine(0, 23, 320, _state->sosActive ? TFT_RED : (_state->deviceLocked ? TFT_ORANGE : TFT_DARKCYAN));
+    uint16_t divCol = _state->sosActive ? ((((now / 450UL) & 1UL) == 0) ? TFT_RED : TFT_YELLOW)
+                                        : (_state->deviceLocked ? TFT_ORANGE : TFT_DARKCYAN);
+    gfx.drawFastHLine(0, 23, 320, divCol);
+    if (_state->sosActive) {
+        gfx.drawFastHLine(0, 22, 320, divCol);
+    }
 }
 
 void UIManager::drawBottomButtons(TFT_eSprite& gfx, const char* b1, const char* b2, const char* b3, uint16_t b2Color) {

@@ -73,6 +73,38 @@ static void logI2cDiagnostics() {
 #endif
 }
 
+static uint32_t sampleBatteryMv() {
+    uint32_t sum = 0;
+    uint32_t mn = 0xFFFFFFFFUL;
+    uint32_t mx = 0;
+    constexpr int kSamples = 16;
+    for (int i = 0; i < kSamples; i++) {
+        uint32_t v = (uint32_t)analogReadMilliVolts(BAT_ADC_PIN) * 2U;
+        sum += v;
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+        delayMicroseconds(150);
+    }
+    return (sum - mn - mx) / (kSamples - 2);
+}
+
+static uint8_t lipoMvToPct(uint32_t mv) {
+    // Curva Li-Po 1S por tramos ajustada bajo carga tipica del T-Deck Plus (~200 mA)
+    static const uint16_t kMv[]  = {3300, 3500, 3600, 3680, 3740, 3800, 3880, 3960, 4030, 4090};
+    static const uint8_t  kPct[] = {   0,   10,   20,   35,   50,   62,   75,   86,   94,  100};
+    static constexpr size_t kN = sizeof(kMv) / sizeof(kMv[0]);
+    if (mv <= kMv[0]) return 0;
+    if (mv >= kMv[kN - 1]) return 100;
+    for (size_t i = 1; i < kN; i++) {
+        if (mv <= kMv[i]) {
+            uint32_t spanMv = kMv[i] - kMv[i - 1];
+            uint32_t spanPct = kPct[i] - kPct[i - 1];
+            return (uint8_t)(kPct[i - 1] + ((mv - kMv[i - 1]) * spanPct + spanMv / 2U) / spanMv);
+        }
+    }
+    return 100;
+}
+
 void formatLocalTimeFromUtc(int hourUtc, int minUtc, int8_t offsetHours, char* out, size_t len) {
     int localH = (hourUtc + offsetHours) % 24;
     if (localH < 0) localH += 24;
@@ -174,6 +206,7 @@ void networkAndMapTask(void* pvParameters) {
                     if (mapMgr.prefetchTileToSd(reqLayer, z, tx, ty, sysState.mapApiKey)) {
                         sysState.mapTileUpdated = true;
                     }
+                    transportMgr.loopNetwork();
                     vTaskDelay(pdMS_TO_TICKS(250));
                 }
             }
@@ -191,6 +224,7 @@ void networkAndMapTask(void* pvParameters) {
                 for (int dx = -1; dx <= 1; dx++) {
                     if (sysState.mapNeedsFetch || sysState.mapLayer != bgLayer) break;
                     mapMgr.prefetchTileToSd(bgLayer, 14, cx + dx, cy + dy, sysState.mapApiKey);
+                    transportMgr.loopNetwork();
                     vTaskDelay(pdMS_TO_TICKS(400));
                 }
             }
@@ -399,11 +433,32 @@ void loop() {
     }
 
     static uint32_t lastBatMs = 0;
-    if (millis() - lastBatMs > 3000) {
+    static uint32_t lastBatLogMs = 0;
+    static uint32_t batFilteredMv = 0;
+    if (lastBatMs == 0 || (millis() - lastBatMs >= 3000UL)) {
         lastBatMs = millis();
-        uint32_t mv = analogReadMilliVolts(BAT_ADC_PIN) * 2;
-        sysState.externalPower = (mv >= 4160);
-        sysState.batteryPct = constrain(map(mv, 3300, 4180, 0, 100), 0, 100);
+        uint32_t mvRaw = sampleBatteryMv();
+        bool prevExt = sysState.externalPower;
+        if (batFilteredMv == 0) {
+            batFilteredMv = mvRaw;
+            sysState.externalPower = (mvRaw >= 4160U);
+        } else {
+            // Histeresis para evitar parpadeo USB/bateria al borde del umbral
+            sysState.externalPower = prevExt ? (mvRaw >= 4120U) : (mvRaw >= 4160U);
+            if (prevExt != sysState.externalPower) {
+                batFilteredMv = mvRaw; // Reancla rapido al conectar/desconectar cable
+            } else {
+                batFilteredMv = (batFilteredMv * 13U + mvRaw * 7U + 10U) / 20U;
+            }
+        }
+        sysState.batteryPct = lipoMvToPct(batFilteredMv);
+
+        if (lastBatLogMs == 0 || prevExt != sysState.externalPower || (millis() - lastBatLogMs >= 300000UL)) {
+            lastBatLogMs = millis();
+            DebugLog::logf(DebugCat::SYS, false, "BAT %lumV(f:%lu) %u%% ext:%d",
+                           (unsigned long)mvRaw, (unsigned long)batFilteredMv,
+                           (unsigned)sysState.batteryPct, (int)sysState.externalPower);
+        }
     }
 
     transportMgr.checkBeaconSchedule();

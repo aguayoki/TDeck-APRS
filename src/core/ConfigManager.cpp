@@ -166,8 +166,14 @@ void ConfigManager::applyOperatingMode(SystemState& state) {
         char* dash = strchr(root, '-');
         if (dash) *dash = '\0';
 
-        const uint8_t ssids[4] = {7, 8, 9, 10};
-        snprintf(state.activeCallsign, sizeof(state.activeCallsign), "%s-%u", root, ssids[mIdx]);
+        uint8_t ssid = state.modeSsids[mIdx];
+        if (ssid > 15) ssid = 15;
+        if (ssid == 0) {
+            strncpy(state.activeCallsign, root, sizeof(state.activeCallsign) - 1);
+            state.activeCallsign[sizeof(state.activeCallsign) - 1] = '\0';
+        } else {
+            snprintf(state.activeCallsign, sizeof(state.activeCallsign), "%s-%u", root, (unsigned)ssid);
+        }
     }
 
     state.aprsPasscode = computeAprsPasscode(state.activeCallsign);
@@ -210,6 +216,11 @@ void ConfigManager::load(SystemState& state) {
     state.modeSymbols[1]   = (char)prefs.getUChar("sym_bik", (uint8_t)'b');
     state.modeSymbols[2]   = (char)prefs.getUChar("sym_drv", (uint8_t)'>');
     state.modeSymbols[3]   = (char)prefs.getUChar("sym_fix", (uint8_t)'-');
+
+    state.modeSsids[0]     = min((uint8_t)15, prefs.getUChar("ssid_wlk", 7));
+    state.modeSsids[1]     = min((uint8_t)15, prefs.getUChar("ssid_bik", 8));
+    state.modeSsids[2]     = min((uint8_t)15, prefs.getUChar("ssid_drv", 9));
+    state.modeSsids[3]     = min((uint8_t)15, prefs.getUChar("ssid_fix", 10));
 
     state.manualLat        = prefs.getDouble("man_lat", DEFAULT_MANUAL_LAT);
     state.manualLon        = prefs.getDouble("man_lon", DEFAULT_MANUAL_LON);
@@ -283,6 +294,11 @@ void ConfigManager::save(const SystemState& state) {
     prefs.putUChar("sym_drv", (uint8_t)state.modeSymbols[2]);
     prefs.putUChar("sym_fix", (uint8_t)state.modeSymbols[3]);
 
+    prefs.putUChar("ssid_wlk", min((uint8_t)15, state.modeSsids[0]));
+    prefs.putUChar("ssid_bik", min((uint8_t)15, state.modeSsids[1]));
+    prefs.putUChar("ssid_drv", min((uint8_t)15, state.modeSsids[2]));
+    prefs.putUChar("ssid_fix", min((uint8_t)15, state.modeSsids[3]));
+
     prefs.putDouble("man_lat", state.manualLat);
     prefs.putDouble("man_lon", state.manualLon);
     prefs.putFloat("man_alt", state.manualAltM);
@@ -346,6 +362,10 @@ bool ConfigManager::exportToSd(const SystemState& state) {
         f.println("  \"importFromWeb\": false,");
         f.print("  \"callsign\": "); writeJsonEscaped(f, state.baseCallsign); f.println(",");
         f.printf("  \"autoSsidByMode\": %s,\n", state.autoSsidByMode ? "true" : "false");
+        f.printf("  \"ssidWalk\": %u,\n", (unsigned)min((uint8_t)15, state.modeSsids[0]));
+        f.printf("  \"ssidBike\": %u,\n", (unsigned)min((uint8_t)15, state.modeSsids[1]));
+        f.printf("  \"ssidDrive\": %u,\n", (unsigned)min((uint8_t)15, state.modeSsids[2]));
+        f.printf("  \"ssidFixed\": %u,\n", (unsigned)min((uint8_t)15, state.modeSsids[3]));
         f.print("  \"comment\": "); writeJsonEscaped(f, state.aprsComment); f.println(",");
         f.printf("  \"positionMode\": %u,\n", (unsigned)state.positionMode);
         f.printf("  \"manualLat\": %.6f,\n", state.manualLat);
@@ -508,6 +528,10 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
         }
     }
     if (parseJsonBool(json, "autoSsidByMode", bVal)) state.autoSsidByMode = bVal;
+    if (parseJsonInt(json, "ssidWalk", iVal))  state.modeSsids[0] = (uint8_t)constrain(iVal, 0, 15);
+    if (parseJsonInt(json, "ssidBike", iVal))  state.modeSsids[1] = (uint8_t)constrain(iVal, 0, 15);
+    if (parseJsonInt(json, "ssidDrive", iVal)) state.modeSsids[2] = (uint8_t)constrain(iVal, 0, 15);
+    if (parseJsonInt(json, "ssidFixed", iVal)) state.modeSsids[3] = (uint8_t)constrain(iVal, 0, 15);
     if (parseJsonString(json, "comment", buf, sizeof(state.aprsComment))) {
         strncpy(state.aprsComment, buf, sizeof(state.aprsComment) - 1);
         state.aprsComment[sizeof(state.aprsComment) - 1] = '\0';

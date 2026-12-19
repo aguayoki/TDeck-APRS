@@ -225,6 +225,15 @@ void UIManager::commitEditingSetting() {
 }
 
 void UIManager::cycleSettingValue(int delta) {
+    if (_settingsRow >= SET_SSID_WALK && _settingsRow <= SET_SSID_FIXED) {
+        int modeIdx = _settingsRow - SET_SSID_WALK;
+        int next = ((int)_state->modeSsids[modeIdx] + delta + 16) % 16;
+        _state->modeSsids[modeIdx] = (uint8_t)next;
+        _config->applyOperatingMode(*_state);
+        _needsFullRedraw = true;
+        return;
+    }
+
     if (_settingsRow >= SET_SYM_WALK && _settingsRow <= SET_SYM_FIXED) {
         int modeIdx = _settingsRow - SET_SYM_WALK;
         int total = sizeof(kAvailableSymbols);
@@ -327,6 +336,10 @@ void UIManager::drawSettingsView(TFT_eSprite& gfx) {
     const char* labels[SET_TOTAL_COUNT] = {
         "Indicativo/SSID",
         "SSID por Modo",
+        "SSID Caminar",
+        "SSID Bicicleta",
+        "SSID Conducir",
+        "SSID Est. Fija",
         "Simbolo Caminar",
         "Simbolo Bicicleta",
         "Simbolo Conducir",
@@ -395,7 +408,16 @@ void UIManager::drawSettingsView(TFT_eSprite& gfx) {
         char rawVal[32];
         switch (idx) {
             case SET_CALLSIGN:    snprintf(rawVal, sizeof(rawVal), "[%s]", _state->baseCallsign); break;
-            case SET_AUTO_SSID:   snprintf(rawVal, sizeof(rawVal), "%s", _state->autoSsidByMode ? "AUTO -7..-10" : "FIJO"); break;
+            case SET_AUTO_SSID:   snprintf(rawVal, sizeof(rawVal), "%s", _state->autoSsidByMode ? "POR MODO" : "FIJO"); break;
+            case SET_SSID_WALK:
+            case SET_SSID_BIKE:
+            case SET_SSID_DRIVE:
+            case SET_SSID_FIXED: {
+                uint8_t sVal = _state->modeSsids[idx - SET_SSID_WALK];
+                if (sVal == 0) snprintf(rawVal, sizeof(rawVal), "BASE (0)");
+                else snprintf(rawVal, sizeof(rawVal), "-%u", (unsigned)sVal);
+                break;
+            }
             case SET_COMMENT:     snprintf(rawVal, sizeof(rawVal), "%.18s", _state->aprsComment); break;
             case SET_POS_MODE:
                 snprintf(rawVal, sizeof(rawVal), "%s",
@@ -455,7 +477,9 @@ void UIManager::drawSettingsView(TFT_eSprite& gfx) {
             snprintf(val, sizeof(val), "%s", rawVal);
         }
 
-        uint16_t valCol = (idx == SET_LORA && !_state->loraEnabled && !isThisSelEditing) ? TFT_ORANGE : TFT_YELLOW;
+        bool isInactiveSsidRow = (idx >= SET_SSID_WALK && idx <= SET_SSID_FIXED && !_state->autoSsidByMode && !isThisSelEditing);
+        uint16_t valCol = (idx == SET_LORA && !_state->loraEnabled && !isThisSelEditing) ? TFT_ORANGE
+                        : (isInactiveSsidRow ? TFT_DARKGREY : TFT_YELLOW);
         gfx.setTextColor(valCol, bg);
         gfx.setCursor(164, y + 5);
         gfx.print(val);
