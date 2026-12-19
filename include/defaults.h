@@ -2,7 +2,7 @@
 #include <Arduino.h>
 
 // Version del firmware (compartida con APRS-IS login y Monitor RF)
-#define FW_VERSION              "0.1.0-beta.4"
+#define FW_VERSION              "0.1.0-beta.5"
 
 // Identidad pública por defecto (editable en el T-Deck o vía /config/tdeck.json)
 #define PROJECT_NAME            "CA3EAP T-Deck"
