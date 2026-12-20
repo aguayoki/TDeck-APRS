@@ -136,7 +136,7 @@ static const char* getBeaconFailReason(const SystemState* st) {
     if (!st->loraEnabled && !st->aprsIsConnected) {
         return "LoRa SLEEP e IS OFF";
     }
-    return "Fallo TX (ver Monitor RF)";
+    return "Fallo TX (ver Debug log)";
 }
 
 void UIManager::pollKeyboard() {

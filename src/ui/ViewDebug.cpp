@@ -1,4 +1,5 @@
 #include "UIManager.h"
+#include "defaults.h"
 #include <SD.h>
 
 static const char* debugFilterLabel(DebugFilter f) {
@@ -95,11 +96,13 @@ void UIManager::saveDebugLogToSd() {
             };
 
             DebugStats st = DebugLog::getStats();
-            char line[160];
+            char line[200];
             int n = snprintf(line, sizeof(line),
                              "# CA3EAP T-Deck Debug Log\n"
+                             "# FW=v%s\n"
                              "# LoRaInit=%d RxBoost=%d RX=%lu ERR=%lu TX=%lu IS_TX=%lu IS_RX=%lu\n"
                              "# GPS=%lu NMEA=%lu\n\n",
+                             FW_VERSION,
                              st.loraInitCode, st.rxBoostCode,
                              (unsigned long)st.rfRxOk, (unsigned long)st.rfRxErr,
                              (unsigned long)st.rfTxOk, (unsigned long)st.isTxOk,
@@ -211,17 +214,31 @@ void UIManager::drawDebugView(TFT_eSprite& gfx) {
     gfx.drawString("LOG -> SD", 276, 56);
     gfx.setTextDatum(TL_DATUM);
 
-    // Area tipo terminal serie (de abajo hacia arriba)
+    // Area tipo terminal serie con encabezado Debug Log + version (sin desplazar botones y=49..64)
     gfx.fillRect(4, 66, 312, 138, TFT_BLACK);
+    gfx.fillRect(4, 66, 312, 13, 0x1082);
     gfx.drawRect(4, 66, 312, 138, 0x2965);
+    gfx.drawFastHLine(4, 78, 312, 0x2965);
+
+    gfx.setTextSize(1);
+    gfx.setTextColor(TFT_YELLOW, 0x1082);
+    gfx.setCursor(8, 69);
+    gfx.print("DEBUG LOG");
+
+    char verStr[36];
+    snprintf(verStr, sizeof(verStr), "v%s", FW_VERSION);
+    gfx.setTextDatum(TR_DATUM);
+    gfx.setTextColor(TFT_CYAN, 0x1082);
+    gfx.drawString(verStr, 312, 69);
+    gfx.setTextDatum(TL_DATUM);
 
     if (total == 0) {
         gfx.setTextColor(TFT_DARKGREY, TFT_BLACK);
-        gfx.setCursor(10, 86);
+        gfx.setCursor(10, 88);
         gfx.print("Sin eventos para este filtro.");
-        gfx.setCursor(10, 100);
+        gfx.setCursor(10, 102);
         gfx.print("TB Arr/Abj: Scroll | Izq/Der: Filtro");
-        gfx.setCursor(10, 114);
+        gfx.setCursor(10, 116);
         gfx.print("Click TB/Esp: Pausa | S: SD | D: Salir");
     } else {
         const int kCharsPerLine = 50;
@@ -229,7 +246,7 @@ void UIManager::drawDebugView(TFT_eSprite& gfx) {
         int yBottom = 201;
         int endIdx = (int)total - 1 - _debugScrollOffset;
 
-        for (int idx = endIdx; idx >= 0 && yBottom > 70; idx--) {
+        for (int idx = endIdx; idx >= 0 && yBottom > 82; idx--) {
             DebugEntry e{};
             if (!DebugLog::getFilteredEntry(_debugFilter, (size_t)idx, e)) continue;
 
@@ -245,7 +262,7 @@ void UIManager::drawDebugView(TFT_eSprite& gfx) {
 
             int entryH = numLines * kLineH + 2;
             int startY = yBottom - entryH;
-            if (startY < 68) break;
+            if (startY < 80) break;
 
             gfx.setTextColor(debugEntryColor(e), TFT_BLACK);
             for (int ln = 0; ln < numLines; ln++) {

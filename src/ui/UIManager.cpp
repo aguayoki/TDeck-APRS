@@ -104,6 +104,21 @@ void UIManager::drawBootStatus(const char* stepText, uint8_t progressPct, uint16
         _tft.print(_state->activeCallsign);
         drawAprsSymbol(_tft, startX + callW + 6, 97, _state->activeSymbol);
 
+        char verStr[36];
+        snprintf(verStr, sizeof(verStr), "v%s", FW_VERSION);
+        int verW = (int)strlen(verStr) * 6;
+        int pillW = max(verW + 14, 92);
+        if (pillW > 284) pillW = 284;
+        int pillX = 160 - (pillW / 2);
+        int pillY = 119;
+        int pillH = 14;
+        _tft.fillRoundRect(pillX, pillY, pillW, pillH, 4, 0x1082);
+        _tft.drawRoundRect(pillX, pillY, pillW, pillH, 4, TFT_DARKCYAN);
+        _tft.setTextDatum(MC_DATUM);
+        _tft.setTextSize(1);
+        _tft.setTextColor(TFT_CYAN, 0x1082);
+        _tft.drawString(verStr, 160, pillY + pillH / 2);
+
         _tft.setTextDatum(MC_DATUM);
         _tft.setTextSize(1);
         _tft.setTextColor(TFT_DARKGREY, TFT_BLACK);

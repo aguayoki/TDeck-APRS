@@ -125,7 +125,7 @@ void UIManager::drawMenuView(TFT_eSprite& gfx) {
         "3. Transmitir Baliza",
         "4. Configuracion",
         _state->sosActive ? "5. CANCELAR SOS" : "5. EMERGENCIA SOS",
-        "6. Monitor RF"
+        "6. Debug Log"
     };
 
     char badges[6][14];
