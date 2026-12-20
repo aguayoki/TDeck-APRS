@@ -338,6 +338,10 @@ void UIManager::applyTransportMode(TransportMode mode) {
         if (!_state->loraEnabled) _transport->setLoraPower(true);
         if (_state->wifiEnabled) _transport->setWifiPower(false);
         showToast("SOLO RF (WiFi OFF)");
+    } else if (mode == TransportMode::RF_WIFI_MAP) {
+        if (!_state->loraEnabled) _transport->setLoraPower(true);
+        if (!_state->wifiEnabled) _transport->setWifiPower(true);
+        showToast("HYB RF (WiFi solo mapas)");
     } else if (mode == TransportMode::AUTO_HYBRID) {
         if (!_state->loraEnabled) _transport->setLoraPower(true);
         if (!_state->wifiEnabled) _transport->setWifiPower(true);
@@ -354,6 +358,8 @@ void UIManager::applyTransportMode(TransportMode mode) {
 void UIManager::cycleTransportMode() {
     TransportMode next = TransportMode::LORA_ONLY;
     if (_state->transportMode == TransportMode::LORA_ONLY) {
+        next = TransportMode::RF_WIFI_MAP;
+    } else if (_state->transportMode == TransportMode::RF_WIFI_MAP) {
         next = TransportMode::AUTO_HYBRID;
     } else if (_state->transportMode == TransportMode::AUTO_HYBRID) {
         next = TransportMode::WIFI_IS;
@@ -708,6 +714,32 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
                 int bh = 4 + b * 3;
                 gfx.fillRect(px + 36 + b * 4, py + 12 - bh, 3, bh, (b < bars) ? barCol : TFT_DARKGREY);
             }
+        }
+    } else if (_state->transportMode == TransportMode::RF_WIFI_MAP) {
+        // Modo manual: RF para APRS + Wi-Fi solo para mapas/NTP (sin APRS-IS)
+        if (txActive) {
+            gfx.fillRoundRect(px, py, pw, ph, 3, txBg);
+            gfx.drawRoundRect(px, py, pw, ph, 3, txBd);
+            gfx.setTextColor(TFT_WHITE, txBg);
+            gfx.setCursor(px + 7, py + 4);
+            gfx.print("HRF");
+            drawCapsuleTxIcon(gfx, arrowCx, py, txKind, txPhase, txIconCol);
+        } else {
+            uint16_t bgCol = _state->loraEnabled
+                                 ? (_state->wifiConnected ? 0x4012 : 0x280B)
+                                 : 0x6006;
+            uint16_t bdCol = _state->loraEnabled
+                                 ? (_state->wifiConnected ? 0xE3BF : (_state->wifiEnabled ? TFT_YELLOW : TFT_RED))
+                                 : TFT_MAGENTA;
+            uint16_t wifiDot = _state->wifiConnected ? TFT_CYAN
+                                                     : (_state->wifiEnabled ? TFT_YELLOW : TFT_RED);
+            gfx.fillRoundRect(px, py, pw, ph, 3, bgCol);
+            gfx.drawRoundRect(px, py, pw, ph, 3, bdCol);
+            gfx.fillCircle(px + 6, py + 8, 2, wifiDot);
+            gfx.setTextDatum(MC_DATUM);
+            gfx.setTextColor(TFT_WHITE, bgCol);
+            gfx.drawString(_state->loraEnabled ? "HYB RF" : "HYB!", px + pw / 2 + 2, py + ph / 2);
+            gfx.setTextDatum(TL_DATUM);
         }
     } else {
         // HYBRID (enrutamiento asimetrico: IS + respaldo RF)

@@ -19,7 +19,7 @@ public:
 
     // Gestión de mensajería y conversaciones individuales
     uint8_t enqueueOutgoing(const char* peer, const char* text);
-    void recordIncoming(const char* peer, const char* text, uint8_t seqNum);
+    bool recordIncoming(const char* peer, const char* text, uint8_t seqNum, const char* rxMsgId = nullptr);
     void markAcked(const char* peer, uint8_t seqNum);
     void markRejected(const char* peer, uint8_t seqNum);
     bool getNextDueRetry(AprsMessage& out);
@@ -37,8 +37,18 @@ public:
     uint16_t deleteConversation(const char* peer);
 
 private:
+    struct RecentRxEntry {
+        char peer[12];
+        char msgId[6];
+        char text[68];
+        uint32_t tsMs;
+    };
+
     static constexpr size_t MAX_STATIONS = 120;
     static constexpr size_t MAX_MESSAGES = 160;
+    static constexpr size_t MAX_RECENT_RX = 32;
+    static constexpr uint32_t DEDUP_ID_WINDOW_MS = 600000UL;   // 10 min por (peer, msgId, text)
+    static constexpr uint32_t DEDUP_TEXT_WINDOW_MS = 60000UL;  // 60 s por (peer, text) sin msgId
 
     SemaphoreHandle_t _mutex = nullptr;
     SemaphoreHandle_t _spiMutex = nullptr;
@@ -50,6 +60,8 @@ private:
     AprsMessage* _messages = nullptr;
     bool* _msgUnread = nullptr;
     size_t _messageCount = 0;
+    RecentRxEntry* _recentRx = nullptr;
+    size_t _recentRxIdx = 0;
     uint8_t _nextSeq = 1;
 
     bool peerMatches(const char* msgPeer, const char* filterPeer);

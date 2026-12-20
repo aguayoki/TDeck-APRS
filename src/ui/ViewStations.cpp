@@ -142,6 +142,7 @@ void UIManager::drawMenuView(TFT_eSprite& gfx) {
     } else {
         snprintf(badges[3], sizeof(badges[3]), "%s",
                  _state->transportMode == TransportMode::LORA_ONLY ? "RF" :
+                 _state->transportMode == TransportMode::RF_WIFI_MAP ? "HYB RF" :
                  _state->transportMode == TransportMode::WIFI_IS ? "IS" : "HYB");
     }
     snprintf(badges[4], sizeof(badges[4]), _state->sosActive ? "ACTIVO" : "APRS SOS");

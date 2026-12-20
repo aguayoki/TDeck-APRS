@@ -1,6 +1,8 @@
 #include "MessageStore.h"
 #include "DebugLog.h"
+#include <Preferences.h>
 #include <SD.h>
+#include <esp_system.h>
 #include <cmath>
 #include <cstring>
 #include <cctype>
@@ -10,14 +12,33 @@ bool MessageStore::begin() {
     _stations = (StationInfo*)ps_malloc(MAX_STATIONS * sizeof(StationInfo));
     _messages = (AprsMessage*)ps_malloc(MAX_MESSAGES * sizeof(AprsMessage));
     _msgUnread = (bool*)ps_malloc(MAX_MESSAGES * sizeof(bool));
+    _recentRx = (RecentRxEntry*)ps_malloc(MAX_RECENT_RX * sizeof(RecentRxEntry));
 
     if (!_stations) _stations = (StationInfo*)malloc(MAX_STATIONS * sizeof(StationInfo));
     if (!_messages) _messages = (AprsMessage*)malloc(MAX_MESSAGES * sizeof(AprsMessage));
     if (!_msgUnread) _msgUnread = (bool*)malloc(MAX_MESSAGES * sizeof(bool));
+    if (!_recentRx) _recentRx = (RecentRxEntry*)malloc(MAX_RECENT_RX * sizeof(RecentRxEntry));
 
     if (_stations) memset(_stations, 0, MAX_STATIONS * sizeof(StationInfo));
     if (_messages) memset(_messages, 0, MAX_MESSAGES * sizeof(AprsMessage));
     if (_msgUnread) memset(_msgUnread, 0, MAX_MESSAGES * sizeof(bool));
+    if (_recentRx) memset(_recentRx, 0, MAX_RECENT_RX * sizeof(RecentRxEntry));
+
+    // Siembra _nextSeq UNA sola vez en el arranque (salto +17 coprimo a 99)
+    // para evitar reusar {01 tras reinicios sin escribir NVS en cada mensaje TX.
+    Preferences msgPrefs;
+    if (msgPrefs.begin("3eap_msg", false)) {
+        uint8_t savedSeq = msgPrefs.getUChar("next_seq", 0);
+        if (savedSeq >= 1 && savedSeq <= 99) {
+            _nextSeq = (uint8_t)(((savedSeq - 1U + 17U) % 99U) + 1U);
+        } else {
+            _nextSeq = (uint8_t)((esp_random() % 99U) + 1U);
+        }
+        msgPrefs.putUChar("next_seq", _nextSeq);
+        msgPrefs.end();
+    } else {
+        _nextSeq = (uint8_t)((esp_random() % 99U) + 1U);
+    }
 
     return (_mutex != nullptr && _stations != nullptr && _messages != nullptr);
 }
@@ -404,16 +425,22 @@ uint8_t MessageStore::enqueueOutgoing(const char* peer, const char* text) {
         seq = _nextSeq++;
         if (_nextSeq > 99) _nextSeq = 1;
 
+        uint32_t now = millis();
+        if (now == 0) now = 1;
+
         AprsMessage m{};
         strncpy(m.peer, peer, sizeof(m.peer) - 1);
-        for (size_t i = 0; m.peer[i]; i++) m.peer[i] = (char)toupper(m.peer[i]);
+        m.peer[sizeof(m.peer) - 1] = '\0';
+        for (size_t i = 0; m.peer[i]; i++) m.peer[i] = (char)toupper((unsigned char)m.peer[i]);
         strncpy(m.text, text, sizeof(m.text) - 1);
+        m.text[sizeof(m.text) - 1] = '\0';
         m.seqNum = seq;
         m.outgoing = true;
         m.status = MsgStatus::PENDING;
         m.retries = 0;
-        m.timestampMs = millis();
-        m.nextRetryMs = m.timestampMs + 15000UL;
+        m.timestampMs = now;
+        // 35 s inicial para superar la ventana antiduplicados (~30 s) de APRS-IS
+        m.nextRetryMs = now + 35000UL;
 
         if (_messageCount >= MAX_MESSAGES) {
             memmove(_messages, _messages + 1, (MAX_MESSAGES - 1) * sizeof(AprsMessage));
@@ -431,30 +458,94 @@ uint8_t MessageStore::enqueueOutgoing(const char* peer, const char* text) {
     return seq;
 }
 
-void MessageStore::recordIncoming(const char* peer, const char* text, uint8_t seqNum) {
-    if (!_mutex || !_messages) return;
+bool MessageStore::recordIncoming(const char* peer, const char* text, uint8_t seqNum, const char* rxMsgId) {
+    if (!_mutex || !_messages || !peer || !text) return false;
     AprsMessage msgCopy{};
     bool inserted = false;
 
+    char cleanPeer[12];
+    strncpy(cleanPeer, peer, sizeof(cleanPeer) - 1);
+    cleanPeer[sizeof(cleanPeer) - 1] = '\0';
+    for (size_t i = 0; cleanPeer[i]; i++) cleanPeer[i] = (char)toupper((unsigned char)cleanPeer[i]);
+
+    char cleanText[68];
+    strncpy(cleanText, text, sizeof(cleanText) - 1);
+    cleanText[sizeof(cleanText) - 1] = '\0';
+
+    char cleanId[6];
+    cleanId[0] = '\0';
+    if (rxMsgId && rxMsgId[0] != '\0') {
+        strncpy(cleanId, rxMsgId, sizeof(cleanId) - 1);
+        cleanId[sizeof(cleanId) - 1] = '\0';
+    } else if (seqNum > 0) {
+        snprintf(cleanId, sizeof(cleanId), "%u", (unsigned)seqNum);
+    }
+
     if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
         uint32_t now = millis();
+        if (now == 0) now = 1; // timestampMs == 0 se reserva para entradas cargadas desde SD
 
-        bool isExactDuplicate = false;
-        for (int i = (int)_messageCount - 1; i >= 0 && i >= (int)_messageCount - 8; i--) {
-            if (!_messages[i].outgoing &&
-                strcasecmp(_messages[i].peer, peer) == 0 &&
-                strcmp(_messages[i].text, text) == 0 &&
-                (now - _messages[i].timestampMs) < 12000UL) {
-                isExactDuplicate = true;
-                break;
+        bool isDuplicate = false;
+
+        // 1. Deduplicacion por (peer, msgId, text) en ventana de 10 min (incluye IDs alfanumericos)
+        if (cleanId[0] != '\0' && _recentRx) {
+            for (size_t i = 0; i < MAX_RECENT_RX; i++) {
+                const RecentRxEntry& r = _recentRx[i];
+                if (r.tsMs != 0 &&
+                    (now - r.tsMs) < DEDUP_ID_WINDOW_MS &&
+                    r.msgId[0] != '\0' &&
+                    strcasecmp(r.peer, cleanPeer) == 0 &&
+                    strcmp(r.msgId, cleanId) == 0 &&
+                    strcmp(r.text, cleanText) == 0) {
+                    isDuplicate = true;
+                    break;
+                }
             }
         }
 
-        if (!isExactDuplicate) {
+        // 2. Respaldo sobre el historial en RAM (ultimos 64):
+        //    - con seqNum > 0: 10 min (si no habia _recentRx)
+        //    - sin msgId: 60 s por (peer, text)
+        if (!isDuplicate) {
+            int stopIdx = (int)_messageCount - 64;
+            if (stopIdx < 0) stopIdx = 0;
+            for (int i = (int)_messageCount - 1; i >= stopIdx; i--) {
+                const AprsMessage& hm = _messages[i];
+                if (hm.outgoing || hm.timestampMs == 0) continue;
+                if (strcasecmp(hm.peer, cleanPeer) != 0) continue;
+                if (strcmp(hm.text, cleanText) != 0) continue;
+
+                uint32_t age = now - hm.timestampMs;
+                if (cleanId[0] != '\0') {
+                    if (seqNum > 0 && hm.seqNum == seqNum && age < DEDUP_ID_WINDOW_MS) {
+                        isDuplicate = true;
+                        break;
+                    }
+                } else if (age < DEDUP_TEXT_WINDOW_MS) {
+                    isDuplicate = true;
+                    break;
+                }
+            }
+        }
+
+        if (!isDuplicate) {
+            if (_recentRx) {
+                RecentRxEntry& slot = _recentRx[_recentRxIdx];
+                strncpy(slot.peer, cleanPeer, sizeof(slot.peer) - 1);
+                slot.peer[sizeof(slot.peer) - 1] = '\0';
+                strncpy(slot.msgId, cleanId, sizeof(slot.msgId) - 1);
+                slot.msgId[sizeof(slot.msgId) - 1] = '\0';
+                strncpy(slot.text, cleanText, sizeof(slot.text) - 1);
+                slot.text[sizeof(slot.text) - 1] = '\0';
+                slot.tsMs = now;
+                _recentRxIdx = (_recentRxIdx + 1) % MAX_RECENT_RX;
+            }
+
             AprsMessage m{};
-            strncpy(m.peer, peer, sizeof(m.peer) - 1);
-            for (size_t i = 0; m.peer[i]; i++) m.peer[i] = (char)toupper(m.peer[i]);
-            strncpy(m.text, text, sizeof(m.text) - 1);
+            strncpy(m.peer, cleanPeer, sizeof(m.peer) - 1);
+            m.peer[sizeof(m.peer) - 1] = '\0';
+            strncpy(m.text, cleanText, sizeof(m.text) - 1);
+            m.text[sizeof(m.text) - 1] = '\0';
             m.seqNum = seqNum;
             m.outgoing = false;
             m.status = MsgStatus::RECEIVED;
@@ -478,6 +569,7 @@ void MessageStore::recordIncoming(const char* peer, const char* text, uint8_t se
     if (inserted) {
         appendMessageToSd(msgCopy);
     }
+    return inserted;
 }
 
 void MessageStore::markAcked(const char* peer, uint8_t seqNum) {
@@ -517,12 +609,14 @@ bool MessageStore::getNextDueRetry(AprsMessage& out) {
         for (size_t i = 0; i < _messageCount; i++) {
             if (_messages[i].outgoing &&
                 _messages[i].status == MsgStatus::PENDING &&
-                now >= _messages[i].nextRetryMs) {
+                (int32_t)(now - _messages[i].nextRetryMs) >= 0) {
                 if (_messages[i].retries >= 3) {
                     _messages[i].status = MsgStatus::FAILED;
                 } else {
                     _messages[i].retries++;
-                    _messages[i].nextRetryMs = now + (15000UL * _messages[i].retries);
+                    // Backoff 35 s / 70 s / 120 s (supera ventana antiduplicados APRS-IS y aire SF12)
+                    static const uint32_t kRetryDelaysMs[3] = {70000UL, 120000UL, 120000UL};
+                    _messages[i].nextRetryMs = now + kRetryDelaysMs[_messages[i].retries - 1];
                     out = _messages[i];
                     found = true;
                     break;

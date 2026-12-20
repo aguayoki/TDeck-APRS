@@ -25,23 +25,68 @@ void UIManager::scanNearbyWifiNetworks() {
         _transport->setWifiPower(true);
     }
     showToast("Escaneando redes WiFi...");
-    int n = WiFi.scanNetworks(false, false, false, 200);
-    _scannedCount = 0;
-    for (int i = 0; i < n && _scannedCount < 6; i++) {
+
+    // Pausa reintentos WiFi.begin() en Core 0 durante el escaneo para evitar WIFI_SCAN_FAILED
+    _state->wifiScanInProgress = true;
+    if (!_state->wifiConnected) {
+        WiFi.disconnect(false);
+        delay(80);
+    }
+
+    // Ventana de 300 ms/canal para capturar mejor hotspots moviles (ej. iPhone)
+    int n = WiFi.scanNetworks(false, false, false, 300);
+
+    struct ScannedNet {
+        char ssid[33];
+        int32_t rssi;
+    };
+    ScannedNet found[24];
+    int foundCount = 0;
+
+    for (int i = 0; i < n; i++) {
         String s = WiFi.SSID(i);
         s.trim();
         if (s.length() == 0) continue;
-        bool dup = false;
-        for (int j = 0; j < _scannedCount; j++) {
-            if (strcmp(_scannedSsids[j], s.c_str()) == 0) { dup = true; break; }
+        int32_t rssi = WiFi.RSSI(i);
+
+        int existingIdx = -1;
+        for (int j = 0; j < foundCount; j++) {
+            if (strcmp(found[j].ssid, s.c_str()) == 0) {
+                existingIdx = j;
+                break;
+            }
         }
-        if (!dup) {
-            strncpy(_scannedSsids[_scannedCount], s.c_str(), 32);
-            _scannedSsids[_scannedCount][32] = '\0';
-            _scannedCount++;
+        if (existingIdx >= 0) {
+            if (rssi > found[existingIdx].rssi) found[existingIdx].rssi = rssi;
+        } else if (foundCount < 24) {
+            strncpy(found[foundCount].ssid, s.c_str(), 32);
+            found[foundCount].ssid[32] = '\0';
+            found[foundCount].rssi = rssi;
+            foundCount++;
         }
     }
     WiFi.scanDelete();
+    _state->wifiScanInProgress = false;
+
+    // Ordenar por RSSI descendente para que siempre aparezcan las 6 redes mas fuertes
+    for (int i = 0; i < foundCount - 1; i++) {
+        for (int j = i + 1; j < foundCount; j++) {
+            if (found[j].rssi > found[i].rssi) {
+                ScannedNet tmp = found[i];
+                found[i] = found[j];
+                found[j] = tmp;
+            }
+        }
+    }
+
+    _scannedCount = 0;
+    for (int i = 0; i < foundCount && _scannedCount < 6; i++) {
+        strncpy(_scannedSsids[_scannedCount], found[i].ssid, 32);
+        _scannedSsids[_scannedCount][32] = '\0';
+        _scannedCount++;
+    }
+
+    DebugLog::logf(DebugCat::IS, (n < 0), "WiFi scan: n=%d (%d unicas)", n, foundCount);
 
     if (_scannedCount > 0) {
         _wifiScanModal = true;
@@ -259,7 +304,7 @@ void UIManager::cycleSettingValue(int delta) {
             break;
         }
         case SET_TRANSPORT: {
-            int m = ((int)_state->transportMode + delta + 3) % 3;
+            int m = ((int)_state->transportMode + delta + 4) % 4;
             _state->transportMode = (TransportMode)m;
             break;
         }
@@ -432,6 +477,7 @@ void UIManager::drawSettingsView(TFT_eSprite& gfx) {
             case SET_TRANSPORT:
                 snprintf(rawVal, sizeof(rawVal), "%s",
                          _state->transportMode == TransportMode::LORA_ONLY ? "SOLO RF" :
+                         _state->transportMode == TransportMode::RF_WIFI_MAP ? "HYB RF (MAP)" :
                          _state->transportMode == TransportMode::WIFI_IS ? "APRS-IS" : "HIBRIDO");
                 break;
             case SET_LORA:        snprintf(rawVal, sizeof(rawVal), "%s", _state->loraEnabled ? "ON" : "SLEEP"); break;

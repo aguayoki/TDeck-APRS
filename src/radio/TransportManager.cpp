@@ -19,6 +19,127 @@ static char s_isLoggedCallsign[12] = "";
 static portMUX_TYPE s_txAnimMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool loraRxFlag = false;
 
+struct PendingIsAck {
+    bool active;
+    uint32_t sendAtMs;
+    char dest[12];
+    char ackId[12];
+    char line[96];
+};
+static constexpr size_t kPendingIsAckMax = 8;
+static constexpr uint32_t kIsToRfAckDelayMs = 3500UL;
+static constexpr int32_t kIsAckExpireMs = 30000;
+static portMUX_TYPE s_ackQueueMux = portMUX_INITIALIZER_UNLOCKED;
+static PendingIsAck s_pendingIsAcks[kPendingIsAckMax] = {};
+
+static void clearPendingIsAcks() {
+    portENTER_CRITICAL(&s_ackQueueMux);
+    memset(s_pendingIsAcks, 0, sizeof(s_pendingIsAcks));
+    portEXIT_CRITICAL(&s_ackQueueMux);
+}
+
+// 1 = encolado nuevo, 0 = ya estaba encolado, -1 = cola llena
+static int queuePendingIsAck(const char* dest, const char* ackText, const char* fullLine) {
+    if (!dest || !ackText || !fullLine) return -1;
+    uint32_t now = millis();
+    int res = -1;
+
+    portENTER_CRITICAL(&s_ackQueueMux);
+    for (size_t i = 0; i < kPendingIsAckMax; i++) {
+        if (s_pendingIsAcks[i].active &&
+            strcasecmp(s_pendingIsAcks[i].dest, dest) == 0 &&
+            strcmp(s_pendingIsAcks[i].ackId, ackText) == 0) {
+            res = 0;
+            break;
+        }
+    }
+    if (res < 0) {
+        for (size_t i = 0; i < kPendingIsAckMax; i++) {
+            if (!s_pendingIsAcks[i].active) {
+                s_pendingIsAcks[i].active = true;
+                s_pendingIsAcks[i].sendAtMs = now + kIsToRfAckDelayMs;
+                strncpy(s_pendingIsAcks[i].dest, dest, sizeof(s_pendingIsAcks[i].dest) - 1);
+                s_pendingIsAcks[i].dest[sizeof(s_pendingIsAcks[i].dest) - 1] = '\0';
+                strncpy(s_pendingIsAcks[i].ackId, ackText, sizeof(s_pendingIsAcks[i].ackId) - 1);
+                s_pendingIsAcks[i].ackId[sizeof(s_pendingIsAcks[i].ackId) - 1] = '\0';
+                strncpy(s_pendingIsAcks[i].line, fullLine, sizeof(s_pendingIsAcks[i].line) - 1);
+                s_pendingIsAcks[i].line[sizeof(s_pendingIsAcks[i].line) - 1] = '\0';
+                res = 1;
+                break;
+            }
+        }
+    }
+    portEXIT_CRITICAL(&s_ackQueueMux);
+    return res;
+}
+
+static bool isFromRfViaIgate(const String& rawLine) {
+    int gtIdx = rawLine.indexOf('>');
+    int colonIdx = rawLine.indexOf(':', (gtIdx >= 0) ? gtIdx + 1 : 0);
+    if (gtIdx < 0 || colonIdx <= gtIdx) return false;
+    String path = rawLine.substring(gtIdx + 1, colonIdx);
+    return (path.indexOf(",qAR,") >= 0 ||
+            path.indexOf(",qAO,") >= 0 ||
+            path.indexOf(",qAr,") >= 0);
+}
+
+// Valida estrictamente "ack<id>" / "rej<id>" (1..5 digitos, 1..255, sin texto extra)
+static bool parseStrictAckRej(const String& body, const char* prefix, uint8_t& outSeq) {
+    outSeq = 0;
+    size_t pLen = strlen(prefix);
+    if ((size_t)body.length() <= pLen || strncmp(body.c_str(), prefix, pLen) != 0) {
+        return false;
+    }
+    const char* p = body.c_str() + pLen;
+    size_t digits = 0;
+    uint32_t val = 0;
+    while (p[digits] != '\0' && p[digits] != ' ' && p[digits] != '\t') {
+        if (!isdigit((unsigned char)p[digits]) || digits >= 5) return false;
+        val = val * 10U + (uint32_t)(p[digits] - '0');
+        digits++;
+    }
+    if (digits == 0 || val == 0 || val > 255U) return false;
+    for (size_t k = digits; p[k] != '\0'; k++) {
+        if (p[k] != ' ' && p[k] != '\t') return false;
+    }
+    outSeq = (uint8_t)val;
+    return true;
+}
+
+static bool extractTrailingMsgId(String& msgBody, String& outMsgId, uint8_t& outSeq) {
+    outMsgId = "";
+    outSeq = 0;
+    int braceIdx = msgBody.lastIndexOf('{');
+    if (braceIdx <= 0) return false;
+
+    const char* idPtr = msgBody.c_str() + braceIdx + 1;
+    size_t len = strlen(idPtr);
+    while (len > 0 && (idPtr[len - 1] == ' ' || idPtr[len - 1] == '\t')) len--;
+    if (len == 0 || len > 5) return false;
+
+    bool allDigits = true;
+    uint32_t numVal = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)idPtr[i];
+        if (!isalnum(ch)) return false;
+        if (isdigit(ch)) {
+            numVal = numVal * 10U + (uint32_t)(ch - '0');
+        } else {
+            allDigits = false;
+        }
+    }
+
+    char idBuf[6];
+    memcpy(idBuf, idPtr, len);
+    idBuf[len] = '\0';
+    outMsgId = String(idBuf);
+    if (allDigits && numVal >= 1U && numVal <= 255U) {
+        outSeq = (uint8_t)numVal;
+    }
+    msgBody = msgBody.substring(0, braceIdx);
+    return true;
+}
+
 static void signalTxAnim(SystemState* state, uint8_t kind, uint8_t chanMask, bool ok) {
     if (!state) return;
     uint32_t now = millis();
@@ -61,6 +182,47 @@ static bool isSendLineLocked(const char* line, SystemState* state) {
 
     xSemaphoreGive(s_netMutex);
     return ok;
+}
+
+static inline bool isRfOnlyAprsMode(TransportMode m) {
+    return (m == TransportMode::LORA_ONLY || m == TransportMode::RF_WIFI_MAP);
+}
+
+static void flushDuePendingIsAcks(SystemState* state) {
+    if (!state) return;
+    if (!state->wifiEnabled || isRfOnlyAprsMode(state->transportMode)) {
+        clearPendingIsAcks();
+        return;
+    }
+
+    uint32_t now = millis();
+    for (size_t attempt = 0; attempt < kPendingIsAckMax; attempt++) {
+        char lineBuf[96];
+        bool sendNow = false;
+
+        portENTER_CRITICAL(&s_ackQueueMux);
+        for (size_t i = 0; i < kPendingIsAckMax; i++) {
+            if (!s_pendingIsAcks[i].active) continue;
+            int32_t delta = (int32_t)(now - s_pendingIsAcks[i].sendAtMs);
+            if (delta < 0) continue;
+            if (delta > kIsAckExpireMs) {
+                s_pendingIsAcks[i].active = false;
+                continue;
+            }
+            if (!state->aprsIsConnected) continue;
+            strncpy(lineBuf, s_pendingIsAcks[i].line, sizeof(lineBuf) - 1);
+            lineBuf[sizeof(lineBuf) - 1] = '\0';
+            s_pendingIsAcks[i].active = false;
+            sendNow = true;
+            break;
+        }
+        portEXIT_CRITICAL(&s_ackQueueMux);
+
+        if (!sendNow) break;
+        bool okIs = isSendLineLocked(lineBuf, state);
+        DebugLog::recordIsTx(okIs, lineBuf);
+        signalTxAnim(state, 2, 0x02, okIs);
+    }
 }
 
 struct RfHeardPeer {
@@ -936,7 +1098,7 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
     bool okIs = false;
 
     // Intenta APRS-IS primero bajo s_netMutex; si el socket murio, AUTO_HYBRID cae a RF de inmediato
-    bool tryIs = (_state->transportMode != TransportMode::LORA_ONLY) &&
+    bool tryIs = !isRfOnlyAprsMode(_state->transportMode) &&
                  _state->wifiEnabled && _state->aprsIsConnected;
     if (tryIs) {
         String isPkt = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) + ",TCPIP*:" + String(info);
@@ -945,7 +1107,7 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
     }
 
     // En AUTO_HYBRID las balizas normales salen solo por IS si hay conexion; RF entra como respaldo o en SOS
-    bool sendRf = (_state->transportMode == TransportMode::LORA_ONLY) ||
+    bool sendRf = isRfOnlyAprsMode(_state->transportMode) ||
                   (_state->transportMode == TransportMode::AUTO_HYBRID && (isSos || !okIs));
     if (sendRf) {
         const char* path = resolveRfPath(_config, _state, isSos);
@@ -991,7 +1153,7 @@ bool TransportManager::sendAprsMessagePacket(const char* addressee, const char* 
     bool okIs = false;
 
     // Intenta APRS-IS primero bajo s_netMutex; si falla o se cerro, cae a RF en AUTO_HYBRID
-    bool tryIs = (_state->transportMode != TransportMode::LORA_ONLY) &&
+    bool tryIs = !isRfOnlyAprsMode(_state->transportMode) &&
                  _state->wifiEnabled && _state->aprsIsConnected;
     if (tryIs) {
         String isPkt = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) + ",TCPIP*:" + String(payload);
@@ -1000,7 +1162,7 @@ bool TransportManager::sendAprsMessagePacket(const char* addressee, const char* 
     }
 
     // En AUTO_HYBRID: bots/estaciones de internet salen solo por IS; vecinos vistos por RF (o sin IS) salen por RF
-    bool sendRf = (_state->transportMode == TransportMode::LORA_ONLY) ||
+    bool sendRf = isRfOnlyAprsMode(_state->transportMode) ||
                   (_state->transportMode == TransportMode::AUTO_HYBRID && (!okIs || peerOnRf));
     if (sendRf) {
         const char* path = resolveRfPath(_config, _state, false);
@@ -1132,7 +1294,10 @@ void TransportManager::loopRadio() {
 }
 
 void TransportManager::loopNetwork() {
-    if (!_state->wifiEnabled || !s_netMutex) return;
+    if (!_state->wifiEnabled || !s_netMutex) {
+        clearPendingIsAcks();
+        return;
+    }
 
     uint32_t now = millis();
     if (WiFi.status() != WL_CONNECTED) {
@@ -1154,12 +1319,18 @@ void TransportManager::loopNetwork() {
             DebugLog::log(DebugCat::IS, true, "WiFi desconectado");
         }
 
-        if (now - _lastWifiAttemptMs > 12000UL) {
+        if (!_state->wifiScanInProgress && (now - _lastWifiAttemptMs > 12000UL)) {
             _lastWifiAttemptMs = now;
-            for (int offset = 0; offset < 3; offset++) {
-                uint8_t slot = (_state->activeWifiSlot + offset) % 3;
+            uint8_t prevSlot = _state->activeWifiSlot;
+            for (int offset = 1; offset <= 3; offset++) {
+                uint8_t slot = (prevSlot + offset) % 3;
                 if (strlen(_state->wifiSsids[slot]) > 0) {
+                    if (slot != prevSlot) {
+                        WiFi.disconnect(false);
+                    }
                     _state->activeWifiSlot = slot;
+                    DebugLog::logf(DebugCat::IS, false, "WiFi try R%u %.18s",
+                                   slot + 1, _state->wifiSsids[slot]);
                     WiFi.begin(_state->wifiSsids[slot], _state->wifiPasses[slot]);
                     break;
                 }
@@ -1176,7 +1347,8 @@ void TransportManager::loopNetwork() {
                        _state->activeWifiSlot + 1, _state->wifiRssi);
     }
 
-    if (_state->transportMode == TransportMode::LORA_ONLY) {
+    if (isRfOnlyAprsMode(_state->transportMode)) {
+        clearPendingIsAcks();
         if (s_prevIsConn || _state->aprsIsConnected) {
             if (xSemaphoreTake(s_netMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
                 resetAprsClientLocked();
@@ -1202,7 +1374,7 @@ void TransportManager::loopNetwork() {
         return;
     }
 
-    if (!_state->wifiEnabled || _state->transportMode == TransportMode::LORA_ONLY) {
+    if (!_state->wifiEnabled || isRfOnlyAprsMode(_state->transportMode)) {
         resetAprsClientLocked();
         _state->aprsIsConnected = false;
         s_prevIsConn = false;
@@ -1314,13 +1486,16 @@ void TransportManager::loopNetwork() {
         return;
     }
 
+    // Envia ACKs retrasados (IS -> RF qAR/qAO) que ya cumplieron su ventana de 3.5 s
+    flushDuePendingIsAcks(_state);
+
     // 2. Lectura byte-a-byte no bloqueante (hasta 8 lineas por ciclo; libera s_netMutex antes de procesar)
     for (int lineIter = 0; lineIter < 8; lineIter++) {
         bool gotLine = false;
         String lineOut;
 
         if (xSemaphoreTake(s_netMutex, pdMS_TO_TICKS(100)) != pdTRUE) break;
-        if (!_state->wifiEnabled || _state->transportMode == TransportMode::LORA_ONLY ||
+        if (!_state->wifiEnabled || isRfOnlyAprsMode(_state->transportMode) ||
             !_state->aprsIsConnected || !aprsClient.connected()) {
             resetAprsClientLocked();
             _state->aprsIsConnected = false;
@@ -1439,35 +1614,34 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
             _store->markStationCanMessage(sender.c_str());
 
             String msgBody = info.substring(11);
-            if (msgBody.startsWith("ack")) {
-                uint8_t seq = (uint8_t)msgBody.substring(3).toInt();
-                _store->markAcked(sender.c_str(), seq);
+            uint8_t ackSeq = 0;
+            if (parseStrictAckRej(msgBody, "ack", ackSeq)) {
+                _store->markAcked(sender.c_str(), ackSeq);
                 _state->ackJustReceived = true;
                 return;
             }
-            if (msgBody.startsWith("rej")) {
-                uint8_t seq = (uint8_t)msgBody.substring(3).toInt();
-                _store->markRejected(sender.c_str(), seq);
+            if (parseStrictAckRej(msgBody, "rej", ackSeq)) {
+                _store->markRejected(sender.c_str(), ackSeq);
                 return;
             }
 
             uint8_t rxSeq = 0;
             String rxMsgId = "";
-            int braceIdx = msgBody.lastIndexOf('{');
-            if (braceIdx > 0) {
-                rxMsgId = msgBody.substring(braceIdx + 1);
-                rxMsgId.trim();
-                if (rxMsgId.length() > 5) rxMsgId = rxMsgId.substring(0, 5);
-                rxSeq = (uint8_t)rxMsgId.toInt();
-                msgBody = msgBody.substring(0, braceIdx);
+            extractTrailingMsgId(msgBody, rxMsgId, rxSeq);
+
+            bool isNewMsg = _store->recordIncoming(sender.c_str(), msgBody.c_str(), rxSeq, rxMsgId.c_str());
+            if (isNewMsg) {
+                _state->unreadMessages++;
+                strncpy(_state->lastMsgSender, sender.c_str(), sizeof(_state->lastMsgSender) - 1);
+                _state->lastMsgSender[sizeof(_state->lastMsgSender) - 1] = '\0';
+                _state->hasNewIncomingMsg = true;
+            } else {
+                DebugLog::logf(fromInternet ? DebugCat::IS : DebugCat::RF, false,
+                               "MSG DUP omit %s{%s", sender.c_str(),
+                               rxMsgId.length() > 0 ? rxMsgId.c_str() : "-");
             }
 
-            _store->recordIncoming(sender.c_str(), msgBody.c_str(), rxSeq);
-            _state->unreadMessages++;
-            strncpy(_state->lastMsgSender, sender.c_str(), sizeof(_state->lastMsgSender) - 1);
-            _state->lastMsgSender[sizeof(_state->lastMsgSender) - 1] = '\0';
-            _state->hasNewIncomingMsg = true;
-
+            // El ACK se responde siempre (incluso en duplicados) para detener reintentos del emisor
             if (rxMsgId.length() > 0) {
                 char ackText[16];
                 snprintf(ackText, sizeof(ackText), "ack%s", rxMsgId.c_str());
@@ -1483,9 +1657,20 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
                 } else if (_state->wifiEnabled && _state->aprsIsConnected) {
                     String ackIs = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) +
                                    ",TCPIP*:" + ackPayload;
-                    bool okIs = isSendLineLocked(ackIs.c_str(), _state);
-                    DebugLog::recordIsTx(okIs, ackIs.c_str());
-                    signalTxAnim(_state, 2, 0x02, okIs);
+                    if (isFromRfViaIgate(rawLine)) {
+                        int qRes = queuePendingIsAck(sender.c_str(), ackText, ackIs.c_str());
+                        if (qRes == 1) {
+                            DebugLog::logf(DebugCat::IS, false, "IS ACK cola %s %s", sender.c_str(), ackText);
+                        } else if (qRes < 0) {
+                            bool okIs = isSendLineLocked(ackIs.c_str(), _state);
+                            DebugLog::recordIsTx(okIs, ackIs.c_str());
+                            signalTxAnim(_state, 2, 0x02, okIs);
+                        }
+                    } else {
+                        bool okIs = isSendLineLocked(ackIs.c_str(), _state);
+                        DebugLog::recordIsTx(okIs, ackIs.c_str());
+                        signalTxAnim(_state, 2, 0x02, okIs);
+                    }
                 }
             }
         }

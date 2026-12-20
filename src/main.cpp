@@ -4,6 +4,8 @@
 #include <Wire.h>
 #include <TinyGPSPlus.h>
 #include <ctime>
+#include <esp_system.h>
+#include <esp_heap_caps.h>
 
 #include "pin_config.h"
 #include "defaults.h"
@@ -165,16 +167,35 @@ void resolveActivePosition() {
     }
 }
 
+static const char* resetReasonLabel(esp_reset_reason_t reason) {
+    switch (reason) {
+        case ESP_RST_POWERON:   return "PWRON";
+        case ESP_RST_SW:        return "SW";
+        case ESP_RST_PANIC:     return "PANIC";
+        case ESP_RST_INT_WDT:   return "INT_WDT";
+        case ESP_RST_TASK_WDT:  return "TASK_WDT";
+        case ESP_RST_WDT:       return "WDT";
+        case ESP_RST_DEEPSLEEP: return "DEEPSLP";
+        case ESP_RST_BROWNOUT:  return "BROWNOUT";
+        case ESP_RST_SDIO:      return "SDIO";
+        default:                return "OTHER";
+    }
+}
+
+static void serviceNetAndRetries() {
+    transportMgr.loopNetwork();
+
+    AprsMessage dueMsg;
+    if (msgStore.getNextDueRetry(dueMsg)) {
+        transportMgr.sendAprsMessagePacket(dueMsg.peer, dueMsg.text, dueMsg.seqNum);
+    }
+}
+
 void networkAndMapTask(void* pvParameters) {
     uint32_t lastBgPrefetch = 0;
 
     for (;;) {
-        transportMgr.loopNetwork();
-
-        AprsMessage dueMsg;
-        if (msgStore.getNextDueRetry(dueMsg)) {
-            transportMgr.sendAprsMessagePacket(dueMsg.peer, dueMsg.text, dueMsg.seqNum);
-        }
+        serviceNetAndRetries();
 
         if (sysState.wifiEnabled && sysState.wifiConnected && sysState.sdMounted && sysState.mapNeedsFetch) {
             sysState.mapNeedsFetch = false;
@@ -206,6 +227,7 @@ void networkAndMapTask(void* pvParameters) {
                     if (mapMgr.prefetchTileToSd(reqLayer, z, tx, ty, sysState.mapApiKey)) {
                         sysState.mapTileUpdated = true;
                     }
+                    // Solo atiende red/ACKs entre teselas; evita disparar LoRa TX de reintento durante descarga HTTPS
                     transportMgr.loopNetwork();
                     vTaskDelay(pdMS_TO_TICKS(250));
                 }
@@ -296,6 +318,16 @@ void setup() {
     }
     DebugLog::logf(DebugCat::GPS, false, "GPS init %lu bps (modo %u)",
                    (unsigned long)sysState.gpsBaudRate, sysState.gpsBaudMode);
+    esp_reset_reason_t rstReason = esp_reset_reason();
+    uint32_t freeIntKb = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024U);
+    uint32_t freePsKb = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024U);
+    bool rstWarn = (rstReason == ESP_RST_PANIC || rstReason == ESP_RST_INT_WDT ||
+                    rstReason == ESP_RST_TASK_WDT || rstReason == ESP_RST_WDT ||
+                    rstReason == ESP_RST_BROWNOUT);
+    DebugLog::logf(DebugCat::SYS, rstWarn, "RST:%s RAMi:%luK PS:%luK",
+                   resetReasonLabel(rstReason),
+                   (unsigned long)freeIntKb,
+                   (unsigned long)freePsKb);
     DebugLog::logf(DebugCat::SYS, !sysState.sdMounted, "SD: %s | Call: %s",
                    sysState.sdMounted ? "OK" : "NO", sysState.activeCallsign);
     logI2cDiagnostics();

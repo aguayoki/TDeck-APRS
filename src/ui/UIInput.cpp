@@ -127,7 +127,7 @@ static bool probeTouchController(uint32_t now) {
 
 static const char* getBeaconFailReason(const SystemState* st) {
     if (!st->hasValidPosition) return "Sin ubicacion valida";
-    if (st->transportMode == TransportMode::LORA_ONLY && !st->loraEnabled) {
+    if ((st->transportMode == TransportMode::LORA_ONLY || st->transportMode == TransportMode::RF_WIFI_MAP) && !st->loraEnabled) {
         return "LoRa en SLEEP";
     }
     if (st->transportMode == TransportMode::WIFI_IS && !st->aprsIsConnected) {

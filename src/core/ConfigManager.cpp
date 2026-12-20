@@ -188,7 +188,7 @@ void ConfigManager::load(SystemState& state) {
     prefs.begin("3eap_deck", true);
 
     uint8_t rawTmode       = prefs.getUChar("tmode", (uint8_t)TransportMode::AUTO_HYBRID);
-    state.transportMode    = (rawTmode <= 2) ? (TransportMode)rawTmode : TransportMode::AUTO_HYBRID;
+    state.transportMode    = (rawTmode <= 3) ? (TransportMode)rawTmode : TransportMode::AUTO_HYBRID;
     state.operatingMode    = (OperatingMode)prefs.getUChar("op_mode", (uint8_t)OperatingMode::WALK);
     state.positionMode     = (PositionMode)prefs.getUChar("pos_mode", (uint8_t)PositionMode::AUTO_PRIO);
     state.soundAlertMode   = (SoundAlertMode)prefs.getUChar("snd_al", (uint8_t)SoundAlertMode::ALL);
@@ -555,7 +555,7 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
     }
     latLonToMaidenhead(state.manualLat, state.manualLon, state.manualGrid);
 
-    if (parseJsonInt(json, "transportMode", iVal)) state.transportMode = (TransportMode)(constrain(iVal, 0, 2));
+    if (parseJsonInt(json, "transportMode", iVal)) state.transportMode = (TransportMode)(constrain(iVal, 0, 3));
     if (parseJsonInt(json, "loraFreqIdx", iVal)) state.loraFreqIdx = (uint8_t)constrain(iVal, 0, kLoRaFreqCount - 1);
     if (parseJsonInt(json, "loraPowerIdx", iVal)) state.loraPowerIdx = (uint8_t)constrain(iVal, 0, kLoRaPowerCount - 1);
     if (parseJsonInt(json, "aprsPathIdx", iVal)) {

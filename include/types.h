@@ -4,7 +4,8 @@
 enum class TransportMode : uint8_t {
     LORA_ONLY   = 0,
     WIFI_IS     = 1,
-    AUTO_HYBRID = 2
+    AUTO_HYBRID = 2,
+    RF_WIFI_MAP = 3  // Manual: LoRa RF para APRS + Wi-Fi solo para mapas/NTP (sin APRS-IS)
 };
 
 enum class OperatingMode : uint8_t {
@@ -166,6 +167,7 @@ struct SystemState {
     bool loraEnabled;
     bool wifiEnabled;
     bool wifiConnected;
+    bool wifiScanInProgress;
     uint8_t activeWifiSlot;
     int8_t wifiRssi;
     bool aprsIsConnected;

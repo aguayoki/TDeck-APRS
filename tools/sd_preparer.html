@@ -485,6 +485,7 @@
           <label>Modo Transporte</label>
           <select id="cfgTransport">
             <option value="2">Hibrido (IS + respaldo RF)</option>
+            <option value="3">HYB RF (LoRa RF + WiFi solo mapas)</option>
             <option value="0">Solo RF (LoRa UHF, WiFi OFF)</option>
             <option value="1">Solo Internet (APRS-IS)</option>
           </select>
@@ -806,6 +807,17 @@
             <option value="921600">921600 bps (Rapido)</option>
           </select>
         </div>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:4px; margin:6px 0 8px 0; font-size:11px;">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; text-transform:none; cursor:pointer;">
+          <input type="checkbox" id="chkFlashEraseAll" style="width:auto;" />
+          <span>Borrar flash completa antes de escribir (recomendado si cambia de firmware)</span>
+        </label>
+        <label style="display:flex; align-items:center; gap:6px; margin:0; text-transform:none; cursor:pointer;">
+          <input type="checkbox" id="chkFlashCompress" style="width:auto;" />
+          <span>Usar compresion zlib (desactivado por seguridad en ESP32-S3 USB-C)</span>
+        </label>
       </div>
 
       <button id="btnFlashUsb" class="primary">Conectar USB-C y Flashear Firmware</button>
@@ -2403,12 +2415,64 @@
     }
   });
 
-  document.getElementById('fileLocalBin').addEventListener('change', (e) => {
+  document.getElementById('fileLocalBin').addEventListener('change', async (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
-    const isMerged = file.name.toLowerCase().includes('merged');
+    let isMerged = file.name.toLowerCase().includes('merged');
+    try {
+      const hdr = new Uint8Array(await file.slice(0, 0x10001).arrayBuffer());
+      if (hdr.length > 0x10000 && hdr[0] === 0xE9 && hdr[0x10000] === 0xE9) {
+        isMerged = true;
+      }
+    } catch (_) {}
     document.getElementById('selFlashOffset').value = isMerged ? '0x0' : '0x10000';
   });
+
+  function md5HexFromBinaryString(input) {
+    function rotl(x, n) { return (x << n) | (x >>> (32 - n)); }
+    function add32(a, b) { return (a + b) | 0; }
+    const len = input.length;
+    const bitLen = len * 8;
+    const totalLen = (((len + 8) >> 6) + 1) * 64;
+    const bytes = new Uint8Array(totalLen);
+    for (let i = 0; i < len; i++) bytes[i] = input.charCodeAt(i) & 0xFF;
+    bytes[len] = 0x80;
+    const dv = new DataView(bytes.buffer);
+    dv.setUint32(totalLen - 8, bitLen >>> 0, true);
+    dv.setUint32(totalLen - 4, Math.floor(bitLen / 4294967296) >>> 0, true);
+
+    const s = [
+      7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+      5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+      4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+      6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
+    ];
+    const k = new Uint32Array(64);
+    for (let i = 0; i < 64; i++) k[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0;
+
+    let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+    for (let off = 0; off < totalLen; off += 64) {
+      const m = new Uint32Array(16);
+      for (let j = 0; j < 16; j++) m[j] = dv.getUint32(off + j * 4, true);
+      let a = a0, b = b0, c = c0, d = d0;
+      for (let i = 0; i < 64; i++) {
+        let f, g;
+        if (i < 16) { f = (b & c) | ((~b) & d); g = i; }
+        else if (i < 32) { f = (d & b) | ((~d) & c); g = (5 * i + 1) % 16; }
+        else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) % 16; }
+        else { f = c ^ (b | (~d)); g = (7 * i) % 16; }
+        f = add32(add32(add32(f, a), k[i]), m[g]);
+        a = d; d = c; c = b; b = add32(b, rotl(f, s[i]));
+      }
+      a0 = add32(a0, a); b0 = add32(b0, b); c0 = add32(c0, c); d0 = add32(d0, d);
+    }
+    const out = [a0, b0, c0, d0];
+    return out.map((w) => {
+      let h = '';
+      for (let i = 0; i < 4; i++) h += ((w >>> (i * 8)) & 0xFF).toString(16).padStart(2, '0');
+      return h;
+    }).join('');
+  }
 
   function arrayBufferToBinaryString(buffer) {
     const bytes = new Uint8Array(buffer);
@@ -2512,7 +2576,20 @@
       const { ESPLoader, Transport } = await import('https://esm.sh/esptool-js@0.4.5');
 
       const baud = parseInt(document.getElementById('selFlashBaud').value, 10) || 460800;
-      const offset = parseInt(document.getElementById('selFlashOffset').value, 16);
+      let offset = parseInt(document.getElementById('selFlashOffset').value, 16);
+      const eraseAll = Boolean(document.getElementById('chkFlashEraseAll').checked);
+      const useCompress = Boolean(document.getElementById('chkFlashCompress').checked);
+
+      // Autodetectar imagen merged aunque el nombre no incluya "merged"
+      const binView = new Uint8Array(binBuffer);
+      if (binView.length > 0x10000 && binView[0] === 0xE9 && binView[0x10000] === 0xE9 && offset !== 0x0) {
+        offset = 0x0;
+        document.getElementById('selFlashOffset').value = '0x0';
+        log('Imagen merged detectada por cabecera; ajustando direccion a 0x0.', '#f59e0b');
+      }
+      if (binView.length === 0 || binView[0] !== 0xE9) {
+        throw new Error('El archivo seleccionado no parece ser un binario ESP32-S3 valido (cabecera != 0xE9).');
+      }
 
       transport = new Transport(port, false);
       const loader = new ESPLoader({
@@ -2530,13 +2607,17 @@
       await loader.main();
 
       const bstr = arrayBufferToBinaryString(binBuffer);
-      statusEl.textContent = 'Escribiendo memoria Flash...';
+      log(`Escribiendo @0x${offset.toString(16)} (${baud} bps, eraseAll=${eraseAll}, compress=${useCompress}, MD5 OK)...`, '#00d8ff');
+      statusEl.textContent = eraseAll ? 'Borrando flash y escribiendo...' : 'Escribiendo memoria Flash...';
 
       await loader.writeFlash({
         fileArray: [{ data: bstr, address: offset }],
         flashSize: 'keep',
-        eraseAll: false,
-        compress: true,
+        flashMode: 'keep',
+        flashFreq: 'keep',
+        eraseAll,
+        compress: useCompress,
+        calculateMD5Hash: (image) => md5HexFromBinaryString(image),
         reportProgress: (_idx, written, total) => {
           if (total > 0) {
             const pct = Math.round((written / total) * 100);

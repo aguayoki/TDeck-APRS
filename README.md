@@ -2,7 +2,7 @@
 
 Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 LoRa UHF, GPS, pantalla táctil, trackball y teclado QWERTY) acompañado de un **Estudio Web todo-en-uno** para flasheo por USB-C, configuración del equipo, gestión de capas (`/maps/layers.json`) y precarga/auditoría de mapas offline.
 
-- **Versión actual:** `v0.1.0-beta.5`
+- **Versión en desarrollo (rama `main`):** `0.1.0-dev.20261220` *(último release oficial: `v0.1.0-beta.5`)*
 - **Estudio Web (Flasheo USB-C + Config + Mapas SD):** [https://aguayoki.github.io/TDeck-APRS/](https://aguayoki.github.io/TDeck-APRS/)
 - **Releases y Binarios Unificados:** [https://github.com/aguayoki/TDeck-APRS/releases](https://github.com/aguayoki/TDeck-APRS/releases)
 
@@ -17,7 +17,8 @@ Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 L
 
 ### Paso 1: Flashear el Firmware por USB-C
 1. Abre **[https://aguayoki.github.io/TDeck-APRS/](https://aguayoki.github.io/TDeck-APRS/)** y entra en la pestaña **3. USB Flash**.
-2. Deja seleccionado **"Descargar último Release desde GitHub"** (`aguayoki/TDeck-APRS`) y la dirección **`0x0 (Imagen Merged Completa)`** *(el binario se sirve directamente desde GitHub Pages vía `firmware/latest.json` para evitar bloqueos CORS del navegador)*.
+2. Deja seleccionado **"Descargar último Release desde GitHub"** (`aguayoki/TDeck-APRS`) y la dirección **`0x0 (Imagen Merged Completa)`** *(el binario se sirve directamente desde GitHub Pages vía `firmware/latest.json` para evitar bloqueos CORS del navegador)*. Si subes un `.bin` local, el flasheador autodetecta por cabecera (`0xE9` / `0xE9`) si es una imagen *merged* completa y valida su **MD5** tras la escritura.
+   - Opciones de seguridad disponibles: **Borrar flash completa (`eraseAll`)** y **Compresión zlib** *(desactivada por defecto en ESP32-S3 USB-C)*, con `flashSize`, `flashMode` y `flashFreq` fijados en `keep`.
 3. Conecta el T-Deck por USB-C y pulsa **Conectar USB-C y Flashear Firmware**.
 4. Selecciona el puerto serie del ESP32-S3 (`USB JTAG/serial debug unit`) y espera a que finalice la escritura y el reinicio.
    > **Nota:** Si el puerto no entra en modo programación automáticamente, apaga el T-Deck, mantén presionado el botón central del **Trackball** mientras lo enciendes, y vuelve a pulsar flashear. Si al terminar la pantalla sigue apagada, apaga y vuelve a encender el interruptor físico.
@@ -41,13 +42,16 @@ Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 L
 
 ## Modos de Transporte y Enrutamiento
 
-La barra superior mantiene la **hora local centrada** y agrupa el indicador GPS (punto + satélites) junto a la **cápsula táctil de transporte**. **Toca la cápsula desde cualquier vista** (o pulsa **`W`** fuera del chat) para ciclar entre los tres modos con guardado automático en NVS/SD:
+La barra superior mantiene la **hora local centrada** y agrupa el indicador GPS (punto + satélites) junto a la **cápsula táctil de transporte**. **Toca la cápsula desde cualquier vista** (o pulsa **`W`** fuera del chat) para ciclar entre los cuatro modos con guardado automático en NVS/SD:
+
+`RF ON/RF SL` → **`HYB RF/HYB!`** *(manual, Wi-Fi solo mapas)* → `HYB` *(híbrido auto)* → `IS` → vuelve a `RF ON`.
 
 | Modo | Gestión de energía | Balizas periódicas | Mensajes y ACKs |
 | :--- | :--- | :--- | :--- |
-| **SOLO RF** | Despierta LoRa y **apaga Wi-Fi** (mínimo ruido y mayor autonomía). | Solo LoRa UHF con el path configurado (`WIDE1-1` por defecto). | Solo LoRa UHF (`ack` por RF con `WIDE1-1`). |
-| **HÍBRIDO** *(Enrutamiento Asimétrico)* | LoRa activo en escucha + Wi-Fi encendido. | Solo **APRS-IS** si hay conexión; respaldo automático por **RF** si cae internet o falla el socket IS. | Bots/internet solo por **IS**; vecinos escuchados por RF (o que enviaron mensaje por RF en los últimos **60 min**) por **RF + IS**, con respaldo automático por RF si falla IS. `ack` siempre por el canal de entrada. |
-| **APRS-IS** | Wi-Fi encendido. Respeta si dejas LoRa en `SLEEP` manualmente (útil sin antena UHF). | Solo TCP/APRS-IS (`,TCPIP*`). | Solo TCP/APRS-IS (`,TCPIP*`). |
+| **SOLO RF** (`LORA_ONLY`) | Despierta LoRa y **apaga Wi-Fi** (mínimo ruido y mayor autonomía). | Solo LoRa UHF con el path configurado (`WIDE1-1` por defecto). | Solo LoRa UHF (`ack` por RF con `WIDE1-1`). |
+| **HYB RF (MAP)** (`RF_WIFI_MAP = 3`) | LoRa activo + **Wi-Fi encendido solo para mapas y NTP** (APRS-IS apagado). | Solo LoRa UHF (`WIDE1-1` por defecto). | Solo LoRa UHF (`ack` por RF con `WIDE1-1`). |
+| **HÍBRIDO** (`AUTO_HYBRID`) | LoRa activo en escucha + Wi-Fi encendido. | Solo **APRS-IS** si hay conexión; respaldo automático por **RF** si cae internet o falla el socket IS. | Bots/internet solo por **IS**; vecinos escuchados por RF (o que enviaron mensaje por RF en los últimos **60 min**) por **RF + IS**, con respaldo automático por RF si falla IS. `ack` siempre por el canal de entrada. |
+| **APRS-IS** (`WIFI_IS`) | Wi-Fi encendido. Respeta si dejas LoRa en `SLEEP` manualmente (útil sin antena UHF). | Solo TCP/APRS-IS (`,TCPIP*`). | Solo TCP/APRS-IS (`,TCPIP*`). |
 
 ### Colores e Indicadores de la Cápsula de Transporte
 
@@ -55,21 +59,24 @@ La barra superior mantiene la **hora local centrada** y agrupa el indicador GPS 
 | :--- | :--- | :--- |
 | **`RF ON`** | Verde oscuro / borde y punto verdes | **SOLO RF** con radio LoRa activa en escucha (Wi-Fi apagado). |
 | **`RF SL`** | Naranja oscuro / borde naranja, punto rojo | **SOLO RF** con radio LoRa dormida (`SLEEP`) manualmente. |
+| **`HYB RF`** *(manual)* | **Violeta oscuro (`0x4012`) / borde lavanda (`0xE3BF`), punto cian** | **HYB RF (MAP)** manual con **Wi-Fi conectado** (mapas/NTP activos, APRS-IS apagado, todo TX/ACK por RF). |
+| **`HYB RF`** *(manual)* | **Ciruela (`0x280B`) / borde y punto amarillos/rojos** | **HYB RF (MAP)** manual **buscando Wi-Fi** (amarillo) o con **Wi-Fi OFF** (rojo). |
+| **`HYB!`** *(manual)* | **Magenta oscuro (`0x6006`) / borde magenta y punto de estado Wi-Fi** | **HYB RF (MAP)** manual con **LoRa en `SLEEP`**. |
 | **`HYB`** + barras cian | Azul petróleo / borde y barras cian | **HÍBRIDO** con Wi-Fi y sesión **APRS-IS conectados** (balizas por IS; respaldo RF listo). |
 | **`HYB`** + barras amarillas | Verde oscuro / borde y barras amarillas | **HÍBRIDO** con Wi-Fi conectado, **sin sesión APRS-IS** todavía. |
-| **`HYB RF`** | Verde oscuro / borde verde | **HÍBRIDO** sin Wi-Fi, operando en **respaldo automático por LoRa RF**. |
-| **`HYB!`** | Naranja oscuro / borde naranja | **HÍBRIDO** sin Wi-Fi y con LoRa en `SLEEP` (sin canal de salida). |
+| **`HYB RF`** *(auto)* | Verde oscuro / borde verde | **HÍBRIDO** sin Wi-Fi, operando en **respaldo automático por LoRa RF**. |
+| **`HYB!`** *(auto)* | Naranja oscuro / borde naranja | **HÍBRIDO** sin Wi-Fi y con LoRa en `SLEEP` (sin canal de salida). |
 | **`IS`** + barras cian | **Azul / borde y barras cian** | **APRS-IS** con Wi-Fi y servidor **APRS-IS conectados y operativos**. |
 | **`IS`** + barras amarillas | Gris oscuro / borde, texto y barras amarillas | **APRS-IS** con Wi-Fi conectado, **conectando o sin sesión en APRS-IS**. |
 | **`IS...`** | Gris oscuro / borde y texto amarillos | **APRS-IS** con Wi-Fi encendido, **buscando red**. |
 | **`IS OFF`** | Rojo oscuro / borde rojo | **APRS-IS** con **Wi-Fi apagado**. |
 
-*(En `HYB` e `IS`, las **3 barras** reflejan la intensidad Wi-Fi: 3 si `RSSI > -60 dBm`, 2 si `> -75 dBm`, 1 en caso contrario. Durante **cualquier transmisión APRS**, la cápsula destella ~1,6 s y reemplaza las barras Wi-Fi o `ON` por una flecha animada: **`↑`** en balizas/mensajes, **`↓`** invertida en ACKs salientes y **`×`** roja si falla; el color distingue RF en verde, IS en cian y RF+IS en amarillo. En **SOS activo**, el reloj alterna con la insignia roja **`!SOS!`** y el borde inferior de la barra superior pulsa en rojo/amarillo).*
+*(En `HYB` e `IS`, las **3 barras** reflejan la intensidad Wi-Fi: 3 si `RSSI > -60 dBm`, 2 si `> -75 dBm`, 1 en caso contrario. Durante **cualquier transmisión APRS**, la cápsula destella ~1,6 s —mostrando **`HRF`** en el modo manual `HYB RF`— y reemplaza las barras Wi-Fi o `ON` por una flecha animada: **`↑`** en balizas/mensajes, **`↓`** invertida en ACKs salientes y **`×`** roja si falla; el color distingue RF en verde, IS en cian y RF+IS en amarillo. En **SOS activo**, el reloj alterna con la insignia roja **`!SOS!`** y el borde inferior de la barra superior pulsa en rojo/amarillo).*
 
 ### Path RF y Emergencia SOS
 - **Rutas RF simplificadas:** `WIDE1-1 (Std)` *(valor por defecto recomendado para LoRa UHF 433,775 MHz)* y `1-1, 2-1 (Rural)` (`WIDE1-1,WIDE2-1` para montaña o zonas sin iGate cercano). La opción de path aplica únicamente a transmisiones LoRa; todo lo enviado por APRS-IS usa `,TCPIP*`.
 - **Emergencia SOS:** Al activar SOS desde **Menú → `5. EMERGENCIA SOS`**, las balizas salen cada 60 s forzando **`WIDE1-1,WIDE2-1`** en RF (y también por APRS-IS si está disponible).
-- **Aviso de radio dormida:** Si LoRa queda en `SLEEP` estando en `SOLO RF` o `HÍBRIDO`, el menú muestra la insignia **`LORA SLEEP`** en naranja y al intentar transmitir se informa el motivo real (`LoRa en SLEEP`, `APRS-IS desconectado`, etc.).
+- **Aviso de radio dormida:** Si LoRa queda en `SLEEP` estando en `SOLO RF`, `HYB RF (MAP)` o `HÍBRIDO`, el menú muestra la insignia **`LORA SLEEP`** en naranja y al intentar transmitir se informa el motivo real (`LoRa en SLEEP`, `APRS-IS desconectado`, etc.).
 
 ---
 
@@ -95,7 +102,8 @@ Renderizado acelerado desde PSRAM (`320×240`) con **caché `3×2`** (`6` slots 
 
 ### Estudio Web (`tools/sd_preparer.html`)
 Abre `tools/sd_preparer.html` en **Google Chrome, Brave o Edge** para:
-- Configurar `/config/tdeck.json` y gestionar las capas activas del T-Deck en `/maps/layers.json` (con autoguardado al modificar casillas, estado de sincronización y asignación opcional por modo operativo).
+- Configurar `/config/tdeck.json` (incluyendo el modo `HYB RF (MAP)` en `cfgTransport`) y gestionar las capas activas del T-Deck en `/maps/layers.json` (con autoguardado al modificar casillas, estado de sincronización y asignación opcional por modo operativo).
+- Flashear por USB-C con verificación **MD5** integrada sin dependencias externas, autodetección de imágenes *merged* por cabecera (`0xE9` / `0xE9`), rechazo de binarios inválidos y controles para `eraseAll` y compresión zlib.
 - Precargar en lote teselas faltantes de **Thunderforest** y **OpenTopoMap** (`Bajar Capa Actual` / `Bajar Faltantes de Todas las Capas Activas`), con corte automático ante `HTTP 403`, `429`, `X-Blocked` o 5 errores consecutivos.
 - Visualizar y vaciar carpetas *legacy* (`/maps/custom`) si existen de versiones anteriores.
 - Omitir descargas web hacia `/maps/osm` (con casilla opcional de **vista previa referencial** para evitar carteles `403` al navegar el mapa desde archivos locales `file://`).
@@ -154,14 +162,17 @@ python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
   - **Móviles, fijas y limpieza:** convierte altitud `/A=` y Base-91 a metros, rumbo/velocidad (`ccc/sss` en nudos y Base-91) a `km/h` + cardinal, `PHG`/`RNG` a formato compacto, elimina extensiones DAO (`!wXX!`/`!Wdd!`) y sustituye bloques de telemetría Base-91 (`|...|`) aislados por `[TLM]`.
   - **Monitor RF intacto:** las tramas crudas originales se siguen registrando sin alterar en `DebugLog`.
 - **GPS Multi-Revisión (`9600` / `38400 bps`):** Auto-detección con ventana extendida de **6 segundos** por velocidad y limpieza de búfer RX (compatible tanto con lotes anteriores como con T-Deck Plus recientes que operan a `38400 bps`), además de selección fija en Configuración.
-- **Mensajería APRS Estándar con Confirmación (`ACK`/`REJ`) y Soporte de Bots:** Tramas con doble dos puntos (`::DEST     :texto{seq`), validación de remitente/destinatario y secuencia en `ACK`/`REJ`, filtro `g/<activo>[/<base>][/<raíz>]` en APRS-IS y coincidencia por indicativo raíz sin SSID (permite recibir respuestas de bots dirigidas a `CALL` sin SSID incluso fuera de `APRSIS_FILTER_KM`), bandeja persistente en MicroSD (`/msgs/history.tsv` con escritura atómica `.tmp` + `rename`), acceso directo a bots (`CA2RXU-15`, `CA3EAP-12`, `SMSGTE`, `WXBOT`, `WHO-IS`, `ANSRVR` y prefijos `WXBOT-`, `SMSGTE-`, `ANSRVR-`, `WHO-IS-`), aprendizaje dinámico de `canMessage` al recibir mensajes/`ack`/`rej` (mantiene bots y corresponsales bajo el filtro `MSG`) y bloqueo contextual **`SIN MSG`** para estaciones con `!canMessage`.
-- **Estabilidad de Red y MicroSD Multi-Núcleo:** Acceso a `aprsClient` serializado entre Core 0 y Core 1 con `s_netMutex`, reconexión automática en APRS-IS al cambiar de indicativo/SSID, atención a `loopNetwork()` entre descargas de teselas de mapa, lectura byte a byte no bloqueante (`256 B`), cierre automático ante fallos de socket, guard de heap interno libre (`45 KB`) antes de TLS, cooldowns anti-tormenta HTTPS, escrituras atómicas `.tmp` en `MapManager`/`ConfigManager`/`MessageStore`, exportación bufferizada (`512 B`) en `ViewDebug` y guards `SD.exists()` antes de operaciones `SD.remove()`/`SD.open(..., FILE_READ)`.
+- **Mensajería APRS Estándar con Confirmación (`ACK`/`REJ`) y Soporte de Bots:** Tramas con doble dos puntos (`::DEST     :texto{seq`), validación estricta de `ACK`/`REJ` y `msgId`, deduplicación por ventana amplia, avance de secuencia coprimo (`+17` en `MessageStore.cpp`, persistido en NVS una sola vez al arrancar para evitar *stalls* de caché flash durante TX), filtro `g/<activo>[/<base>][/<raíz>]` en APRS-IS y coincidencia por indicativo raíz sin SSID, bandeja persistente en MicroSD (`/msgs/history.tsv` con escritura atómica `.tmp` + `rename`), acceso directo a bots (`CA2RXU-15`, `CA3EAP-12`, `SMSGTE`, `WXBOT`, `WHO-IS`, `ANSRVR` y prefijos `WXBOT-`, `SMSGTE-`, `ANSRVR-`, `WHO-IS-`), aprendizaje dinámico de `canMessage` y bloqueo contextual **`SIN MSG`** para estaciones con `!canMessage`.
+- **Roaming Wi-Fi y Escaneo Mejorado (Hotspot iPhone):**
+  - Roaming *round-robin* real entre los 3 slots (`offset = 1..3`) con `WiFi.disconnect(false)` al cambiar de red y traza `WiFi try R<n> <ssid>` en el Monitor RF (`D`).
+  - Pausa de Core 0 durante el escaneo (`wifiScanInProgress`), ventana de `300 ms/canal`, ordenación por **RSSI descendente** (muestra siempre las **6 redes más fuertes**) y log `WiFi scan: n=<x> (<y> unicas)`.
+- **Estabilidad de Red y MicroSD Multi-Núcleo:** Acceso a `aprsClient` serializado entre Core 0 y Core 1 con `s_netMutex`, reconexión automática en APRS-IS al cambiar de indicativo/SSID, atención a `loopNetwork()` (sin disparar reintentos LoRa TX en medio de descargas HTTPS) entre teselas de mapa, lectura byte a byte no bloqueante (`256 B`), cierre automático ante fallos de socket, guard de heap interno libre (`45 KB`) antes de TLS, cooldowns anti-tormenta HTTPS, escrituras atómicas `.tmp` en `MapManager`/`ConfigManager`/`MessageStore`, exportación bufferizada (`512 B`) en `ViewDebug` y guards `SD.exists()` antes de operaciones `SD.remove()`/`SD.open(..., FILE_READ)`.
 - **Lectura de Batería Calibrada (Li-Po 1S):** Promedio recortado de **16 muestras** (descarta mínimo y máximo), filtro exponencial **EMA** (`13/20` + `7/20`), histéresis en detección de alimentación externa (`>= 4160 mV` al conectar, `>= 4120 mV` al mantener) y curva Li-Po 1S por tramos (`3300 mV = 0%` a `4090 mV = 100%` bajo carga típica), con registro periódico `BAT <raw>mV(f:<ema>) <pct>% ext:<0|1>` en `DebugLog`.
 - **Monitor RF / Debug Integrado (`Menú → 6. Monitor RF` o tecla `D`):**
-  - Terminal en pantalla con versión `FW v0.1.0-beta.5`, códigos de inicialización SX1262 (`L:` / `B:`), último `RSSI`/`SNR` válido (y detalle de `dBm`/`SNR` en errores CRC `ERR -7`), contadores `RX`/`E`/`TX`/`IS`/`G`/`N`, filtros (`TODO`, `RF`, `IS`, `GPS`, `ERR`), pausa y espejo por USB-C Serial (`115200 bps`).
+  - Terminal en pantalla con versión `FW v0.1.0-dev.20261220`, log de arranque **`RST:<motivo> RAMi:<KB> PS:<KB>`** (alerta en `PANIC`, `WDT`, `TASK_WDT`, `INT_WDT` y `BROWNOUT`), códigos de inicialización SX1262 (`L:` / `B:`), último `RSSI`/`SNR` válido (y detalle de `dBm`/`SNR` en errores CRC `ERR -7`), contadores `RX`/`E`/`TX`/`IS`/`G`/`N`, filtros (`TODO`, `RF`, `IS`, `GPS`, `ERR`), pausa y espejo por USB-C Serial (`115200 bps`).
   - Exportación instantánea del log a **`/debug/dbg_XXXX.txt`** en la MicroSD (`LOG -> SD` o tecla `S`).
 - **Configuración Segura (Anti-cambios Accidentales):** En **Menú → `4. Configuracion`**, deslizar el trackball izquierda/derecha no altera valores mientras recorres la lista. Para modificar un texto, selector o ejecutar una acción, pulsa **`Click`**, **`Enter`** o **`EDITAR`**; los selectores se bloquean en cian oscuro (`< valor >`), se ajustan con `<`/`>`, trackball izquierda/derecha o teclas `-`/`+`, y se guardan una sola vez con **`OK`/`Click`/`Enter`**.
-- **Despertar y Bloqueo Robustos:** Reintento automático del comando `DISPON` (`0x29`) si el bus SPI está ocupado (p. ej. descargando teselas). Con la pantalla en reposo (o durante `_pendingDisplayOn`), el **clic del trackball**, el movimiento, el toque o cualquier tecla despiertan la pantalla y se consumen de forma limpia (`tbWakeSwallow` + supresión de micro-movimientos y rebote), evitando caracteres o envíos accidentales en Mensajería sin alterar el bloqueo por pulsación larga (`1.5 s`).
+- **Despertar y Bloqueo Robustos:** Reintento automático del comando `DISPON` (`0x29`) si el bus SPI está ocupado (p. ej. descargando teselas). Con la pantalla en reposo (o durante `_pendingDisplayOn`), el **clic del trackball**, el movimiento, el toque o cualquier tecla despiertan la pantalla y se consumen de forma limpia (`tbWakeSwallow` + supresión de micro-movimientos y rebote). *(Ver tarea inmediata de refactor en el Roadmap).*
 - **Sincronización Bidireccional (`NVS ↔ /config/tdeck.json`):** Cualquier ajuste realizado en el T-Deck se respalda en la SD y puede editarse nuevamente desde la web. Al usar **`Sincronizar SD`** en Configuración también se recarga `/maps/layers.json`.
 - **Compatibilidad Táctil GT911 Multi-Revisión:** Autodetección de dirección I2C (`0x5D` / `0x14`), reintento automático si el controlador tarda en responder, limpieza condicional del registro `0x814E` y escaneo diagnóstico I2C + `TOUCH_INT` (lectura pasiva) en el Monitor RF.
 
@@ -171,7 +182,7 @@ python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
 
 | Acción | Control / Tecla | Descripción |
 | :--- | :--- | :--- |
-| **Cambiar Transporte** | **Tocar cápsula superior** / **`W`** | Cicla `SOLO RF` → `HIBRIDO` → `APRS-IS` (fuera del chat). |
+| **Cambiar Transporte** | **Tocar cápsula superior** / **`W`** | Cicla `SOLO RF` → `HYB RF (MAP)` → `HIBRIDO` → `APRS-IS` (fuera del chat). |
 | **Filtro Global de Estaciones** | **`F`** / **Cápsula `F:...`** / **`FILTRO`** | Cicla `TODAS`, `RF`, `IS`, `MSG`, `OBJ`, `WX` en Portada, Lista y Mapa (en Lista también con TB Izq/Der). |
 | **Bloquear / Desbloquear** | **Clic Trackball (`1.5 s`)** | Bloquea pantalla táctil, teclado y trackball; muestra candado naranja arriba. |
 | **Monitor RF (Debug)** | **`D`** / **Menú → `6. Monitor RF`** | Abre terminal de radio/IS/GPS (fuera del chat). |
@@ -204,13 +215,13 @@ python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
 ├── scripts/
 │   └── merge_bin.py            # Script post-build PlatformIO para generar imagen 0x0
 ├── src/
-│   ├── main.cpp                # Inicialización, tareas FreeRTOS (Core 0/1, prefetch 3x2) y bucle GPS
+│   ├── main.cpp                # Inicialización, log RST, tareas FreeRTOS (Core 0/1) y bucle GPS
 │   ├── core/                   # ConfigManager, MessageStore (/msgs/history.tsv), AudioManager y DebugLog
 │   ├── maps/                   # MapManager (layers.json, escritura atómica RGB565 y filtro anti-403 OSM)
 │   ├── radio/                  # TransportManager (SX1262 RadioLib, s_netMutex APRS-IS y parser WX/APRS)
 │   └── ui/                     # Interfaz modular (UIManager caché 3x2, UIInput y 6 vistas incl. ViewDebug)
 └── tools/
-    ├── sd_preparer.html        # Estudio Web (Config + Capas layers.json + Mapas + Auditor 403 + Web Serial)
+    ├── sd_preparer.html        # Estudio Web (Config + Capas + Mapas + Auditor 403 + Web Serial MD5)
     └── fetch_tiles.py          # CLI avanzada opcional (TF paralelo, topo 1 hilo y limpieza OSM 403/corruptas)
 ```
 
@@ -232,6 +243,7 @@ Al finalizar, PlatformIO ejecutará automáticamente `scripts/merge_bin.py` y de
 
 ## Roadmap
 
+- [ ] **Arreglo de despertar de pantalla *(tarea inmediata)*:** Desacoplar el encendido/apagado de `_spiMutex` en `UIManager.h/cpp` y `UIInput.cpp` usando solo backlight (`ledcWrite` en `TFT_BL_PIN`), drenar la cola I2C del teclado al despertar (`drainKeyboardFifo()`) y añadir ventana de gracia post-wake de `400 ms` (`_wakeGuardUntilMs`) para evitar que se cuele la tecla `'z'` o se ejecuten acciones acumuladas.
 - [ ] **Modo `iGate RX` (Estación Fija):** Interruptor independiente opcional para reenviar tramas LoRa válidas hacia APRS-IS únicamente en modo `EST. FIJA` con conexión a la red (sin congestión TX en RF).
 - [ ] **Registro de Rutas en Vivo:** Grabación de recorridos GPS en PSRAM con exportación `.gpx` a `/routes/` en la MicroSD y visualización sobre el mapa web.
 - [ ] **Cliente Winlink (`WLNK-1`) sobre APRS:** Envío y recepción de correos electrónicos vía pasarela Winlink con almacenamiento local en `/winlink/`.
@@ -243,4 +255,4 @@ Al finalizar, PlatformIO ejecutará automáticamente `scripts/merge_bin.py` y de
 
 Un agradecimiento especial a nuestra comunidad de pruebas por ayudar a pulir el proyecto:
 
-- **Alonso (`CA3AHT`)** – *Beta Tester*: Por sus valiosos reportes y pruebas en terreno que permitieron identificar y resolver los problemas relacionados con el carácter **`@`** (`Sym+P`) en mensajería, la lectura y calibración de **batería** al desconectar USB-C, el indicador visual de **TX/ACK** en la barra de estado y la configuración independiente del **SSID por modo** (`0..15`).
+- **Alonso (`CA3AHT`)** – *Beta Tester*: Por sus valiosos reportes y pruebas en terreno que permitieron identificar y resolver los problemas relacionados con el carácter **`@`** (`Sym+P`) en mensajería, la lectura y calibración de **batería** al desconectar USB-C, el indicador visual de **TX/ACK** en la barra de estado, la configuración independiente del **SSID por modo** (`0..15`) y el diagnóstico de estabilidad Wi-Fi y reinicios.
