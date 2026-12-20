@@ -2,6 +2,7 @@
 #include "pin_config.h"
 #include "defaults.h"
 #include "custom_characters.h"
+#include <Wire.h>
 #include <SD.h>
 #include <cmath>
 
@@ -68,7 +69,9 @@ bool UIManager::begin(SemaphoreHandle_t spiMutex, SystemState* state,
     }
 
     _state->deviceLocked = false;
-    _pendingDisplayOn = false;
+    _screenAsleep = false;
+    _wakeGraceUntilMs = 0;
+    _sleepGuardUntilMs = 0;
     _debugViewActive = false;
     _lastActivityMs = millis();
     DebugLog::log(DebugCat::SYS, false, "UI lista (PSRAM OK)");
@@ -250,8 +253,17 @@ void UIManager::deactivateSosMode() {
     showToast("SOS CANCELADO - NORMALIZADO");
 }
 
+void UIManager::drainKeyboardQueue() {
+    // Vacia el FIFO I2C del controlador de teclado (max 16 lecturas para evitar bucles)
+    for (int i = 0; i < 16; i++) {
+        uint8_t got = Wire.requestFrom((uint8_t)KEYBOARD_I2C_ADDR, (uint8_t)1);
+        if (got == 0 || !Wire.available()) break;
+        if (Wire.read() == 0) break;
+    }
+}
+
 void UIManager::applyBacklight() {
-    if (_screenAsleep || _pendingDisplayOn) {
+    if (_screenAsleep) {
         ledcWrite(0, 0);
     } else {
         uint8_t duty = map(constrain(_state->screenBrightness, 10, 100), 0, 100, 0, 255);
@@ -262,28 +274,21 @@ void UIManager::applyBacklight() {
 void UIManager::sleepScreenNow() {
     if (_screenAsleep) return;
     _screenAsleep = true;
-    _pendingDisplayOn = false;
+    _sleepGuardUntilMs = millis() + 300UL;
     applyBacklight();
-    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
-        _tft.writecommand(0x28);
-        xSemaphoreGive(_spiMutex);
-    }
+    drainKeyboardQueue();
 }
 
 void UIManager::wakeScreen() {
-    _lastActivityMs = millis();
-    if (_screenAsleep || _pendingDisplayOn) {
-        _screenAsleep = false;
-        _pendingDisplayOn = true;
-        if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(400)) == pdTRUE) {
-            _tft.writecommand(0x29);
-            delay(5);
-            xSemaphoreGive(_spiMutex);
-            _pendingDisplayOn = false;
-            applyBacklight();
-        }
-        _needsFullRedraw = true;
-    }
+    uint32_t now = millis();
+    _lastActivityMs = now;
+    if (!_screenAsleep) return;
+
+    _screenAsleep = false;
+    _wakeGraceUntilMs = now + 400UL;
+    drainKeyboardQueue();
+    applyBacklight();
+    _needsFullRedraw = true;
 }
 
 void UIManager::registerActivity() {
@@ -409,19 +414,6 @@ void UIManager::update() {
     }
 
     _state->mapViewActive = (!_debugViewActive && _currentView == ActiveView::TACTICAL_MAP);
-
-    if (_pendingDisplayOn) {
-        if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
-            _tft.writecommand(0x29);
-            delay(5);
-            xSemaphoreGive(_spiMutex);
-            _pendingDisplayOn = false;
-            applyBacklight();
-            _needsFullRedraw = true;
-        } else {
-            return;
-        }
-    }
 
     uint32_t now = millis();
 

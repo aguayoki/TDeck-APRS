@@ -109,8 +109,9 @@ private:
     ActiveView _currentView = ActiveView::MAIN_TRACKER;
 
     bool _screenAsleep = false;
-    bool _pendingDisplayOn = false;
     uint32_t _lastActivityMs = 0;
+    uint32_t _wakeGraceUntilMs = 0;
+    uint32_t _sleepGuardUntilMs = 0;
 
     bool _debugViewActive = false;
     DebugFilter _debugFilter = DebugFilter::ALL;
@@ -174,6 +175,7 @@ private:
     void deactivateSosMode();
     void scanNearbyWifiNetworks();
 
+    void drainKeyboardQueue();
     void registerActivity();
     void showToast(const char* msg);
     void formatDistance(float km, char* out, size_t len);

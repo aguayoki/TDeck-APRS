@@ -150,8 +150,17 @@ void UIManager::pollKeyboard() {
     if (Wire.available()) {
         char c = (char)Wire.read();
         if (c != 0) {
-            if (_screenAsleep || _pendingDisplayOn) {
-                wakeScreen();
+            bool inWakeGrace = ((int32_t)(_wakeGraceUntilMs - now) > 0);
+            if (_screenAsleep) {
+                if ((int32_t)(_sleepGuardUntilMs - now) <= 0) {
+                    wakeScreen();
+                } else {
+                    drainKeyboardQueue();
+                }
+                return;
+            }
+            if (inWakeGrace) {
+                drainKeyboardQueue();
                 return;
             }
             if (_state->deviceLocked) {
@@ -434,6 +443,9 @@ void UIManager::pollTrackball() {
     static bool tbWakeSwallow = false;
     static uint32_t lastLockNoticeMs = 0;
 
+    bool inWakeGrace = ((int32_t)(_wakeGraceUntilMs - now) > 0);
+    bool canWakeFromSleep = ((int32_t)(_sleepGuardUntilMs - now) <= 0);
+
     if (click == HIGH) {
         tbClickSeenHigh = true;
     }
@@ -442,9 +454,12 @@ void UIManager::pollTrackball() {
         if (_prevTbClick == HIGH) {
             clickDownMs = now;
             longPressHandled = false;
-            if (_screenAsleep || _pendingDisplayOn) {
+            if (_screenAsleep || inWakeGrace) {
                 tbWakeSwallow = true;
-                wakeScreen();
+                if (_screenAsleep && canWakeFromSleep) {
+                    wakeScreen();
+                    inWakeGrace = true;
+                }
             }
         } else if (!longPressHandled && !tbWakeSwallow && (now - clickDownMs >= 1500UL)) {
             longPressHandled = true;
@@ -459,15 +474,20 @@ void UIManager::pollTrackball() {
     bool anyMove = (up != _prevTbUp) || (down != _prevTbDown) ||
                    (left != _prevTbLeft) || (right != _prevTbRight);
 
-    if (anyMove && (_screenAsleep || _pendingDisplayOn || tbWakeSwallow)) {
-        _prevTbUp = up; _prevTbDown = down;
-        _prevTbLeft = left; _prevTbRight = right;
+    if (_screenAsleep || inWakeGrace || (anyMove && tbWakeSwallow)) {
+        if (anyMove && _screenAsleep && canWakeFromSleep) {
+            wakeScreen();
+            inWakeGrace = true;
+        }
         if (click == HIGH && _prevTbClick == LOW && tbWakeSwallow) {
             tbWakeSwallow = false;
             lastClickMs = now;
         }
+        _prevTbUp = up;
+        _prevTbDown = down;
+        _prevTbLeft = left;
+        _prevTbRight = right;
         _prevTbClick = click;
-        if (_screenAsleep || _pendingDisplayOn) wakeScreen();
         return;
     }
 
@@ -874,12 +894,16 @@ void UIManager::pollTouch() {
             static uint32_t lastTouch = 0;
             static uint32_t lastLockNoticeMs = 0;
 
-            if (now - lastTouch > 260) {
+            bool inWakeGrace = ((int32_t)(_wakeGraceUntilMs - now) > 0);
+            if (_screenAsleep || inWakeGrace) {
+                if (_screenAsleep && (int32_t)(_sleepGuardUntilMs - now) <= 0) {
+                    wakeScreen();
+                }
+                lastTouch = now;
+            } else if (now - lastTouch > 260) {
                 lastTouch = now;
 
-                if (_screenAsleep || _pendingDisplayOn) {
-                    wakeScreen();
-                } else if (_state->deviceLocked) {
+                if (_state->deviceLocked) {
                     if (now - lastLockNoticeMs > 2000) {
                         lastLockNoticeMs = now;
                         showToast("Bloqueado: clic TB 1.5s");
