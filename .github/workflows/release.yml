@@ -29,19 +29,43 @@ jobs:
       - name: Instalar PlatformIO
         run: pip install -U platformio
 
+      - name: Resolver version y etiqueta de release
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          RAW_TAG="${INPUT_TAG:-$REF_NAME}"
+          FW_VER="${RAW_TAG#v}"
+          RELEASE_TAG="v${FW_VER}"
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${FW_VER}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: ${RELEASE_TAG} | FW_VERSION: ${FW_VER}"
+
       - name: Compilar y unificar firmware
+        env:
+          TDECK_FW_VERSION: ${{ steps.meta.outputs.version }}
         run: pio run
 
       - name: Preparar binario con etiqueta de version
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           MERGED_SRC=$(find .pio/build -name "CA3EAP-TDeck-merged.bin" | head -n 1)
-          cp "$MERGED_SRC" "CA3EAP-TDeck-${{ github.ref_name }}-merged.bin"
+          if [ -z "$MERGED_SRC" ]; then
+            echo "Error: no se encontro CA3EAP-TDeck-merged.bin" >&2
+            exit 1
+          fi
+          cp "$MERGED_SRC" "CA3EAP-TDeck-${RELEASE_TAG}-merged.bin"
+          ls -lh "CA3EAP-TDeck-${RELEASE_TAG}-merged.bin"
 
       - name: Publicar GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.tag }}
           files: |
-            CA3EAP-TDeck-${{ github.ref_name }}-merged.bin
+            CA3EAP-TDeck-${{ steps.meta.outputs.tag }}-merged.bin
             tools/sd_preparer.html
           prerelease: false
           make_latest: true

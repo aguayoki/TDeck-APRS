@@ -6,6 +6,9 @@ on:
     paths:
       - "tools/sd_preparer.html"
       - ".github/workflows/pages.yml"
+  workflow_run:
+    workflows: ["Build & Release Firmware"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +22,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -27,16 +31,50 @@ jobs:
       - name: Preparar sitio estatico y binario mas reciente
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           mkdir -p _site/firmware
           cp tools/sd_preparer.html _site/index.html
 
-          TAG=$(gh release view --repo "${{ github.repository }}" --json tagName --jq '.tagName' 2>/dev/null || true)
-          if [ -z "$TAG" ]; then
-            TAG=$(gh release list --repo "${{ github.repository }}" --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)
+          # Si viene de Build & Release Firmware, espera brevemente a que GitHub propague el release y sus assets
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            echo "Disparado tras Build & Release Firmware (ref: $RUN_HEAD_BRANCH). Esperando propagacion (30s)..."
+            sleep 30
           fi
 
-          if [ -n "$TAG" ]; then
+          EXPECTED_TAG=""
+          case "$RUN_HEAD_BRANCH" in
+            v*) [ "$EVENT_NAME" = "workflow_run" ] && EXPECTED_TAG="$RUN_HEAD_BRANCH" ;;
+          esac
+
+          TAG=""
+          ASSET_READY="0"
+          for ATTEMPT in 1 2 3 4 5 6; do
+            if [ -n "$EXPECTED_TAG" ]; then
+              TAG="$EXPECTED_TAG"
+            else
+              TAG=$(gh release view --repo "${{ github.repository }}" --json tagName --jq '.tagName' 2>/dev/null || true)
+              if [ -z "$TAG" ]; then
+                TAG=$(gh release list --repo "${{ github.repository }}" --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)
+              fi
+            fi
+
+            if [ -n "$TAG" ]; then
+              ASSET_COUNT=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '[.assets[] | select(.name | endswith(".bin"))] | length' 2>/dev/null || echo "0")
+              if [ "${ASSET_COUNT:-0}" -ge 1 ]; then
+                ASSET_READY="1"
+                break
+              fi
+            fi
+
+            if [ "$ATTEMPT" -lt 6 ]; then
+              echo "Intento $ATTEMPT/6: release '$TAG' o binario aun no disponible; reintentando en 20s..."
+              sleep 20
+            fi
+          done
+
+          if [ -n "$TAG" ] && [ "$ASSET_READY" = "1" ]; then
             echo "Descargando firmware del release: $TAG"
             if ! gh release download "$TAG" --repo "${{ github.repository }}" --pattern "*merged*.bin" --dir _site/firmware --clobber; then
               gh release download "$TAG" --repo "${{ github.repository }}" --pattern "*.bin" --dir _site/firmware --clobber || true
@@ -45,13 +83,16 @@ jobs:
             BIN_PATH=$(ls _site/firmware/*.bin 2>/dev/null | head -n 1 || true)
             if [ -n "$BIN_PATH" ]; then
               BIN_NAME=$(basename "$BIN_PATH")
-              printf '{\n  "tag": "%s",\n  "file": "%s"\n}\n' "$TAG" "$BIN_NAME" > _site/firmware/latest.json
+              FW_VER="${TAG#v}"
+              printf '{\n  "tag": "%s",\n  "version": "%s",\n  "file": "%s"\n}\n' "$TAG" "$FW_VER" "$BIN_NAME" > _site/firmware/latest.json
               cat _site/firmware/latest.json
+
+              TAG="$TAG" python3 -c 'import os, re; p = "_site/index.html"; t = os.environ["TAG"]; s = open(p, encoding="utf-8").read(); u, n = re.subn(r"(Flasheo USB-C &bull;\s*)v[^<\s]+", lambda m: m.group(1) + t, s, count=1); n and open(p, "w", encoding="utf-8").write(u); print(f"Encabezado {p}: {t}" if n else f"Aviso: marcador de version no encontrado en {p}")'
             else
               echo "Aviso: no se encontro ningun archivo .bin en el release $TAG"
             fi
           else
-            echo "Aviso: no se encontraron releases publicados todavia"
+            echo "Aviso: no se encontraron releases publicados con binario .bin todavia"
           fi
 
       - name: Configurar Pages

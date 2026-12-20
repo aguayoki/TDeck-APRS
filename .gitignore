@@ -1,15 +1,38 @@
+# PlatformIO y compilación
 .pio
+.pio/
+compile_commands.json
+firmwares/
+
+# VSCode y editores
 .vscode/
-Thumbs.db
+.idea/
+*.swp
+*.swo
+*~
+
+# Gemini CLI y contexto local de desarrollo
+GEMINI.md
+docs/contexto.md
+.gemini/
+
+# Configuración sensible y claves locales
 include/config.h
 **/apikey.txt
+/tdeck.json
 
 # Cache y bytecode de Python (tools/fetch_tiles.py, scripts/merge_bin.py)
 __pycache__/
 *.py[cod]
 *$py.class
 
-# macOS y artefactos locales de prueba de mapas/capturas
+# Sistema operativo (macOS / Windows)
 .DS_Store
+Thumbs.db
+Desktop.ini
+
+# Artefactos locales de prueba de mapas, capturas y logs
 *.rgb565
 *.rgb565.tmp
+*.bmp
+dbg_*.txt

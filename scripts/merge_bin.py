@@ -1,5 +1,6 @@
 Import("env")
 import os
+import shutil
 
 def merge_bin_action(source, target, env):
     platform = env.PioPlatform()
@@ -20,5 +21,20 @@ def merge_bin_action(source, target, env):
     )
     print("Generando binario unificado para Web Serial (0x0)...")
     env.Execute(cmd)
+
+    fw_version = str(env.get("TDECK_FW_VERSION", "")).strip().lstrip("v")
+    if fw_version and os.path.exists(merged_bin):
+        versioned_name = f"CA3EAP-TDeck-v{fw_version}-merged.bin"
+        versioned_bin = os.path.join(build_dir, versioned_name)
+        shutil.copy2(merged_bin, versioned_bin)
+        print(f"[version] Artefacto versionado: {versioned_bin}")
+
+        # Respaldo local de todos los binarios generados (ignorado por Git)
+        project_dir = env.subst("$PROJECT_DIR")
+        backup_dir = os.path.join(project_dir, "firmwares")
+        os.makedirs(backup_dir, exist_ok=True)
+        backup_bin = os.path.join(backup_dir, versioned_name)
+        shutil.copy2(merged_bin, backup_bin)
+        print(f"[version] Respaldo local: {backup_bin}")
 
 env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", merge_bin_action)
