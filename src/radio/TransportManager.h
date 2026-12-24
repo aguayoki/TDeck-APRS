@@ -20,6 +20,7 @@ public:
 
     bool sendPositionBeacon(bool isSos = false, const char* customComment = nullptr);
     bool sendAprsMessagePacket(const char* addressee, const char* text, uint8_t seqNum);
+    bool isPeerUsingRfBackoff(const char* addressee) const;
 
 private:
     SemaphoreHandle_t _spiMutex = nullptr;
@@ -38,6 +39,7 @@ private:
     uint32_t _lastAprsIsPingMs = 0;
 
     bool transmitLoraAx25(const String& aprsPayload);
+    void flushDuePendingRfAcks();
     void processIncomingAprsLine(const String& rawLine, bool fromInternet, int16_t rssi, float snr);
     void parseWeatherFields(const char* infoStr, WeatherData& wx);
     String formatAprsLat(double lat);

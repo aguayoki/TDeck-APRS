@@ -182,11 +182,15 @@ static const char* resetReasonLabel(esp_reset_reason_t reason) {
     }
 }
 
+static bool isMsgPeerUsingRfBackoff(const char* peer) {
+    return transportMgr.isPeerUsingRfBackoff(peer);
+}
+
 static void serviceNetAndRetries() {
     transportMgr.loopNetwork();
 
     AprsMessage dueMsg;
-    if (msgStore.getNextDueRetry(dueMsg)) {
+    if (msgStore.getNextDueRetry(dueMsg, isMsgPeerUsingRfBackoff)) {
         transportMgr.sendAprsMessagePacket(dueMsg.peer, dueMsg.text, dueMsg.seqNum);
     }
 }
@@ -196,6 +200,7 @@ void networkAndMapTask(void* pvParameters) {
 
     for (;;) {
         serviceNetAndRetries();
+        DebugLog::flushAutoLogToSd(sysState.batteryPct, sysState.externalPower);
 
         if (sysState.wifiEnabled && sysState.wifiConnected && sysState.sdMounted && sysState.mapNeedsFetch) {
             sysState.mapNeedsFetch = false;
@@ -278,6 +283,13 @@ void setup() {
     // Captura temprana del bus I2C antes de montar UI/SD (se vuelca a DebugLog al final)
     scanI2cToBuf(s_earlyI2cBuf, sizeof(s_earlyI2cBuf), s_earlyI2cCount);
 
+    esp_reset_reason_t rstReason = esp_reset_reason();
+    bool rstWarn = (rstReason == ESP_RST_PANIC || rstReason == ESP_RST_INT_WDT ||
+                    rstReason == ESP_RST_TASK_WDT || rstReason == ESP_RST_WDT ||
+                    rstReason == ESP_RST_BROWNOUT);
+    // Captura ring-buffer RTC previo antes de emitir el primer DebugLog::log() en uiMgr.begin()
+    DebugLog::beginSession(rstWarn || rstReason == ESP_RST_SW, resetReasonLabel(rstReason));
+
     spiMutex = xSemaphoreCreateMutex();
     msgStore.begin();
 
@@ -318,12 +330,8 @@ void setup() {
     }
     DebugLog::logf(DebugCat::GPS, false, "GPS init %lu bps (modo %u)",
                    (unsigned long)sysState.gpsBaudRate, sysState.gpsBaudMode);
-    esp_reset_reason_t rstReason = esp_reset_reason();
     uint32_t freeIntKb = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024U);
     uint32_t freePsKb = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024U);
-    bool rstWarn = (rstReason == ESP_RST_PANIC || rstReason == ESP_RST_INT_WDT ||
-                    rstReason == ESP_RST_TASK_WDT || rstReason == ESP_RST_WDT ||
-                    rstReason == ESP_RST_BROWNOUT);
     DebugLog::logf(DebugCat::SYS, rstWarn, "RST:%s RAMi:%luK PS:%luK",
                    resetReasonLabel(rstReason),
                    (unsigned long)freeIntKb,
@@ -331,6 +339,8 @@ void setup() {
     DebugLog::logf(DebugCat::SYS, !sysState.sdMounted, "SD: %s | Call: %s",
                    sysState.sdMounted ? "OK" : "NO", sysState.activeCallsign);
     logI2cDiagnostics();
+    DebugLog::initSdAutoLog(spiMutex, sysState.sdMounted, rstWarn,
+                            resetReasonLabel(rstReason), freeIntKb, freePsKb);
 
     msgStore.bindSd(spiMutex, sysState.sdMounted);
     mapMgr.begin(spiMutex);

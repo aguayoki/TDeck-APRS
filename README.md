@@ -2,7 +2,8 @@
 
 Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 LoRa UHF, GPS, pantalla táctil, trackball y teclado QWERTY) acompañado de un **Estudio Web todo-en-uno** para flasheo por USB-C, configuración del equipo, gestión de capas (`/maps/layers.json`) y precarga/auditoría de mapas offline.
 
-* **Versión en desarrollo (rama `main`):** `0.1.0-dev.20261220` *(último release oficial: `v0.1.0-beta.5`)*
+* **Pre-release actual (rama `main`):** `v0.1.0-beta.6` *(anterior: `v0.1.0-beta.5`)*
+* **Hoja de Ruta:** [`docs/ROADMAP.md`](docs/ROADMAP.md)
 * **Estudio Web (Flasheo USB-C + Config + Mapas SD):** <https://aguayoki.github.io/TDeck-APRS/>
 * **Releases y Binarios Unificados:** <https://github.com/aguayoki/TDeck-APRS/releases>
 
@@ -52,8 +53,8 @@ La barra superior mantiene la **hora local centrada** y agrupa el indicador GPS 
 
 | Modo | Gestión de energía | Balizas periódicas | Mensajes y ACKs |
 | :--- | :--- | :--- | :--- |
-| **SOLO RF** (`LORA_ONLY`) | Despierta LoRa y **apaga Wi-Fi** (mínimo ruido y mayor autonomía). | Solo LoRa UHF con el path configurado (`WIDE1-1` por defecto). | Solo LoRa UHF (`ack` por RF con `WIDE1-1`). |
-| **HYB RF (MAP)** (`RF_WIFI_MAP = 3`) | LoRa activo + **Wi-Fi encendido solo para mapas y NTP** (APRS-IS apagado). | Solo LoRa UHF (`WIDE1-1` por defecto). | Solo LoRa UHF (`ack` por RF con `WIDE1-1`). |
+| **SOLO RF** (`LORA_ONLY`) | Despierta LoRa y **apaga Wi-Fi** (mínimo ruido y mayor autonomía). | Solo LoRa UHF con el path configurado (`WIDE1-1` por defecto). | Solo LoRa UHF (`ack` por RF con cola anticolisión `1,5 s` y path configurado). |
+| **HYB RF (MAP)** (`RF_WIFI_MAP = 3`) | LoRa activo + **Wi-Fi encendido solo para mapas y NTP** (APRS-IS apagado). | Solo LoRa UHF (`WIDE1-1` por defecto). | Solo LoRa UHF (`ack` por RF con cola anticolisión `1,5 s` y path configurado). |
 | **HÍBRIDO** (`AUTO_HYBRID`) | LoRa activo en escucha + Wi-Fi encendido. | Solo **APRS-IS** si hay conexión; respaldo automático por **RF** si cae internet o falla el socket IS. | Bots/internet solo por **IS**; vecinos escuchados por RF (o que enviaron mensaje por RF en los últimos **60 min**) por **RF + IS**, con respaldo automático por RF si falla IS. `ack` siempre por el canal de entrada. |
 | **APRS-IS** (`WIFI_IS`) | Wi-Fi encendido. Respeta si dejas LoRa en `SLEEP` manualmente (útil sin antena UHF). | Solo TCP/APRS-IS (`,TCPIP*`). | Solo TCP/APRS-IS (`,TCPIP*`). |
 
@@ -171,16 +172,17 @@ python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
   * **Móviles, fijas y limpieza:** convierte altitud `/A=` y Base-91 a metros, rumbo/velocidad (`ccc/sss` en nudos y Base-91) a `km/h` + cardinal, `PHG`/`RNG` a formato compacto, elimina extensiones DAO (`!wXX!`/`!Wdd!`) y sustituye bloques de telemetría Base-91 (`|...|`) aislados por `[TLM]`.
   * **Debug Log intacto:** las tramas crudas originales se siguen registrando sin alterar en `DebugLog`.
 * **GPS Multi-Revisión (`9600` / `38400 bps`):** Auto-detección con ventana extendida de **6 segundos** por velocidad y limpieza de búfer RX (compatible tanto con lotes anteriores como con T-Deck Plus recientes que operan a `38400 bps`), además de selección fija en Configuración.
-* **Mensajería APRS Estándar con Confirmación (`ACK`/`REJ`) y Soporte de Bots:** Tramas con doble dos puntos (`::DEST     :texto{seq`), validación estricta de `ACK`/`REJ` y `msgId`, deduplicación por ventana amplia, avance de secuencia coprimo (`+17` en `MessageStore.cpp`, persistido en NVS una sola vez al arrancar para evitar *stalls* de caché flash durante TX), filtro `g/<activo>[/<base>][/<raíz>]` en APRS-IS y coincidencia por indicativo raíz sin SSID, bandeja persistente en MicroSD (`/msgs/history.tsv` con escritura atómica `.tmp` + `rename`), acceso directo a bots (`CA2RXU-15`, `CA3EAP-12`, `SMSGTE`, `WXBOT`, `WHO-IS`, `ANSRVR` y prefijos `WXBOT-`, `SMSGTE-`, `ANSRVR-`, `WHO-IS-`), aprendizaje dinámico de `canMessage` y bloqueo contextual **`SIN MSG`** para estaciones con `!canMessage`.
+* **Mensajería APRS Estándar con Confirmación (`ACK`/`REJ`), Backoff Diferenciado y Soporte de Bots:** Tramas con doble dos puntos (`::DEST     :texto{seq`), validación estricta de `ACK`/`REJ` y `msgId`, **deduplicación entrante de `10 min` por `(peer, msgId, text)`** (manteniendo el reenvío de `ACK`), **backoff dinámico diferenciado** (`35/70/120 s` con gap `2 s` en APRS-IS puro; **`60/120/180 s` con gap `8 s`** cuando involucra rutas RF/iGate), **cola anticolisión para ACKs por RF (`1,5 s`)**, avance de secuencia coprimo (`+17` en `MessageStore.cpp`), filtro `g/<activo>[/<base>][/<raíz>]` en APRS-IS y coincidencia por indicativo raíz sin SSID, bandeja persistente en MicroSD (`/msgs/history.tsv` con escritura atómica `.tmp` + `rename`), acceso directo a bots (`CA2RXU-15`, `CA3EAP-12`, `SMSGTE`, `WXBOT`, `WHO-IS`, `ANSRVR` y prefijos `WXBOT-`, `SMSGTE-`, `ANSRVR-`, `WHO-IS-`), aprendizaje dinámico de `canMessage` y bloqueo contextual **`SIN MSG`** para estaciones con `!canMessage`.
 * **Roaming Wi-Fi y Escaneo Mejorado (Hotspot iPhone):**
   * Roaming *round-robin* real entre los 3 slots (`offset = 1..3`) con `WiFi.disconnect(false)` al cambiar de red y traza `WiFi try R<n> <ssid>` en el Debug Log (`D`).
   * Pausa de Core 0 durante el escaneo (`wifiScanInProgress`), ventana de `300 ms/canal`, ordenación por **RSSI descendente** (muestra siempre las **6 redes más fuertes**) y log `WiFi scan: n=<x> (<y> unicas)`.
-* **Estabilidad de Red y MicroSD Multi-Núcleo:** Acceso a `aprsClient` serializado entre Core 0 y Core 1 con `s_netMutex`, reconexión automática en APRS-IS al cambiar de indicativo/SSID, atención a `loopNetwork()` (sin disparar reintentos LoRa TX en medio de descargas HTTPS) entre teselas de mapa, lectura byte a byte no bloqueante (`256 B`), cierre automático ante fallos de socket, guard de heap interno libre (`45 KB`) antes de TLS, cooldowns anti-tormenta HTTPS, escrituras atómicas `.tmp` en `MapManager`/`ConfigManager`/`MessageStore`, exportación bufferizada (`512 B`) en `ViewDebug` y guards `SD.exists()` antes de operaciones `SD.remove()`/`SD.open(..., FILE_READ)`.
+* **Estabilidad de Red y MicroSD Multi-Núcleo:** Acceso a `aprsClient` serializado entre Core 0 y Core 1 con `s_netMutex`, **watchdog de lectura APRS-IS (`90 s`)** para reconectar sockets mudos, reconexión automática al cambiar de indicativo/SSID, atención a `loopNetwork()` entre teselas de mapa, lectura byte a byte no bloqueante (`256 B`), guard de heap interno libre (`45 KB`) antes de TLS, cooldowns anti-tormenta HTTPS, escrituras atómicas `.tmp` en `MapManager`/`ConfigManager`/`MessageStore`, exportación bufferizada (`512 B`) en `ViewDebug` y guards `SD.exists()` antes de operaciones `SD.remove()`/`SD.open(..., FILE_READ)`.
 * **Lectura de Batería Calibrada (Li-Po 1S):** Promedio recortado de **16 muestras** (descarta mínimo y máximo), filtro exponencial **EMA** (`13/20` + `7/20`), histéresis en detección de alimentación externa (`>= 4160 mV` al conectar, `>= 4120 mV` al mantener) y curva Li-Po 1S por tramos (`3300 mV = 0%` a `4090 mV = 100%` bajo carga típica), con registro periódico `BAT <raw>mV(f:<ema>) <pct>% ext:<0|1>` en `DebugLog`.
-* **Debug Log Integrado y Versión Visible (`Menú → 6. Debug Log` o tecla `D`):**
+* **Debug Log Integrado, AutoLog SD y Captura RTC (`Menú → 6. Debug Log` o tecla `D`):**
   * Cápsula con versión **`v<FW_VERSION>`** en el splash de arranque y encabezado **`DEBUG LOG` + `v<FW_VERSION>`** en la consola.
   * Terminal en pantalla con log de arranque **`RST:<motivo> RAMi:<KB> PS:<KB>`** (alerta en `PANIC`, `WDT`, `TASK_WDT`, `INT_WDT` y `BROWNOUT`), códigos de inicialización SX1262 (`L:` / `B:`), último `RSSI`/`SNR` válido (y detalle de `dBm`/`SNR` en errores CRC `ERR -7`), contadores `RX`/`E`/`TX`/`IS`/`G`/`N`, filtros (`TODO`, `RF`, `IS`, `GPS`, `ERR`), pausa y espejo por USB-C Serial (`115200 bps`).
-  * Exportación instantánea del log a **`/debug/dbg_XXXX.txt`** en la MicroSD (`LOG -> SD` o tecla `S`), incluyendo `# FW=v<FW_VERSION>` en la cabecera.
+  * Exportación manual instantánea a **`/debug/dbg_XXXX.txt`** (`LOG -> SD` o tecla `S`), incluyendo `# FW=v<FW_VERSION>`.
+  * **AutoLog y captura de crashes *(solo builds `-dev` / `-beta`)*:** volcado por lotes en Core 0 hacia **`/debug/auto_XXXX.log`** (rotación a `128 KB`, máx. `5` archivos, pausa sin USB si batería `<= 15%`) y ring-buffer circular de `3 KB` en `RTC_NOINIT_ATTR` con CRC32 que guarda sesiones previas en `/debug/crash_last.txt` (resets anómalos) o `/debug/prev_rst.txt` (`SW`).
 * **Configuración Segura (Anti-cambios Accidentales):** En **Menú → `4. Configuracion`**, deslizar el trackball izquierda/derecha no altera valores mientras recorres la lista. Para modificar un texto, selector o ejecutar una acción, pulsa **`Click`**, **`Enter`** o **`EDITAR`**; los selectores se bloquean en cian oscuro (`< valor >`), se ajustan con `<`/`>`, trackball izquierda/derecha o teclas `-`/`+`, y se guardan una sola vez con **`OK`/`Click`/`Enter`**.
 * **Despertar Instantáneo y Bloqueo Robustos:** El reposo y encendido de pantalla se controlan **exclusivamente por backlight PWM** (`ledcWrite` en `TFT_BL_PIN`), completamente **desacoplados de `_spiMutex`** para responder en `0 ms` incluso mientras Core 0 descarga teselas a la MicroSD. Incluye drenaje del FIFO I2C del teclado (`drainKeyboardQueue()`), guarda anti-rebote al apagar (`_sleepGuardUntilMs`, `300 ms`) y ventana de gracia post-wake (`_wakeGraceUntilMs`, `400 ms`), evitando que se cuele la tecla `'Z'`, toques sostenidos o acciones acumuladas en Mensajería sin afectar el bloqueo por pulsación larga del trackball (`1.5 s`).
 * **Sincronización Bidireccional (`NVS ↔ /config/tdeck.json`):** Cualquier ajuste realizado en el T-Deck se respalda en la SD y puede editarse nuevamente desde la web. Al usar **`Sincronizar SD`** en Configuración también se recarga `/maps/layers.json`.
@@ -217,6 +219,8 @@ python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
 ├── .github/workflows/
 │   ├── pages.yml               # Despliegue del Estudio Web + firmware/latest.json en Pages
 │   └── release.yml             # Compilación y publicación de binarios merged en Releases
+├── docs/
+│   └── ROADMAP.md              # Hoja de ruta pública (beta.6 -> v0.2.0 -> Modo Activador *OTA -> v1.x)
 ├── include/
 │   ├── defaults.h              # Versión (FW_VERSION), LoRa SF12 y paths RF por defecto
 │   ├── pin_config.h            # Mapa de pines hardware LilyGO T-Deck Plus
@@ -226,7 +230,7 @@ python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
 │   └── merge_bin.py            # Script post-build PlatformIO para generar imagen 0x0
 ├── src/
 │   ├── main.cpp                # Inicialización, log RST, tareas FreeRTOS (Core 0/1) y bucle GPS
-│   ├── core/                   # ConfigManager, MessageStore (/msgs/history.tsv), AudioManager y DebugLog
+│   ├── core/                   # ConfigManager, MessageStore (/msgs/history.tsv), AudioManager y DebugLog (AutoLog+RTC)
 │   ├── maps/                   # MapManager (layers.json, escritura atómica RGB565 y filtro anti-403 OSM)
 │   ├── radio/                  # TransportManager (SX1262 RadioLib, s_netMutex APRS-IS y parser WX/APRS)
 │   └── ui/                     # Interfaz modular (UIManager caché 3x2, UIInput y 6 vistas incl. ViewDebug)
@@ -253,10 +257,12 @@ Al finalizar, PlatformIO ejecutará automáticamente `scripts/merge_bin.py` y de
 
 ## Roadmap
 
-* [ ] **Modo `iGate RX` (Estación Fija):** Interruptor independiente opcional para reenviar tramas LoRa válidas hacia APRS-IS únicamente en modo `EST. FIJA` con conexión a la red (sin congestión TX en RF).
-* [ ] **Registro de Rutas en Vivo:** Grabación de recorridos GPS en PSRAM con exportación `.gpx` a `/routes/` en la MicroSD y visualización sobre el mapa web.
-* [ ] **Cliente Winlink (`WLNK-1`) sobre APRS:** Envío y recepción de correos electrónicos vía pasarela Winlink con almacenamiento local en `/winlink/`.
-* [ ] **Refinamiento del Indicador Visual TX/ACK *(backlog, baja prioridad)*:** Pulir la visibilidad del indicador de transmisión en la cápsula de transporte según feedback en terreno.
+La hoja de ruta completa está disponible en [`docs/ROADMAP.md`](docs/ROADMAP.md). Los próximos hitos principales son:
+
+* **Estabilidad `v0.1.0-beta.6`:** validación en terreno (`CA3EAP-7` y `CA3AHT-12`).
+* **`v0.2.0` (Optimización RF y Mensajería):** CAD (`Listen-Before-Talk`) en `SX1262`, decodificación Mic-E en RX, rumbo/velocidad (`ccc/sss`) en balizas móviles, protección por voltaje bajo y guard de vuelo.
+* **Prioridad de Producto — Modo Activador (`*OTA`):** referencias `*OTA` en mapas, pantalla dedicada para activaciones en terreno y envío de spots vía bot **`APSPOT`**.
+* **Evolución `v1.x`:** presets **APRSThursday** (`ANSRVR`), modo `iGate RX` / `Digipeater` fill-in, registro de rutas `.gpx` y cliente Winlink (`WLNK-1`).
 
 ---
 

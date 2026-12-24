@@ -23,6 +23,8 @@ bool MessageStore::begin() {
     if (_messages) memset(_messages, 0, MAX_MESSAGES * sizeof(AprsMessage));
     if (_msgUnread) memset(_msgUnread, 0, MAX_MESSAGES * sizeof(bool));
     if (_recentRx) memset(_recentRx, 0, MAX_RECENT_RX * sizeof(RecentRxEntry));
+    _lastRfRetryTxMs = 0;
+    _lastIsRetryTxMs = 0;
 
     // Siembra _nextSeq UNA sola vez en el arranque (salto +17 coprimo a 99)
     // para evitar reusar {01 tras reinicios sin escribir NVS en cada mensaje TX.
@@ -572,18 +574,23 @@ bool MessageStore::recordIncoming(const char* peer, const char* text, uint8_t se
     return inserted;
 }
 
-void MessageStore::markAcked(const char* peer, uint8_t seqNum) {
-    if (!_mutex || !_messages || !peer || peer[0] == '\0') return;
+bool MessageStore::markAcked(const char* peer, uint8_t seqNum) {
+    if (!_mutex || !_messages || !peer || peer[0] == '\0') return false;
+    bool changed = false;
     if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(30)) == pdTRUE) {
         for (int i = (int)_messageCount - 1; i >= 0; i--) {
             if (_messages[i].outgoing && _messages[i].seqNum == seqNum &&
                 (peerMatches(_messages[i].peer, peer) || peerMatches(peer, _messages[i].peer))) {
-                _messages[i].status = MsgStatus::ACKED;
+                if (_messages[i].status != MsgStatus::ACKED) {
+                    _messages[i].status = MsgStatus::ACKED;
+                    changed = true;
+                }
                 break;
             }
         }
         xSemaphoreGive(_mutex);
     }
+    return changed;
 }
 
 void MessageStore::markRejected(const char* peer, uint8_t seqNum) {
@@ -600,28 +607,57 @@ void MessageStore::markRejected(const char* peer, uint8_t seqNum) {
     }
 }
 
-bool MessageStore::getNextDueRetry(AprsMessage& out) {
+bool MessageStore::getNextDueRetry(AprsMessage& out, bool (*isRfPeerCb)(const char*)) {
     if (!_mutex || !_messages) return false;
     bool found = false;
     uint32_t now = millis();
+    if (now == 0) now = 1;
 
     if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(30)) == pdTRUE) {
         for (size_t i = 0; i < _messageCount; i++) {
-            if (_messages[i].outgoing &&
-                _messages[i].status == MsgStatus::PENDING &&
-                (int32_t)(now - _messages[i].nextRetryMs) >= 0) {
-                if (_messages[i].retries >= 3) {
-                    _messages[i].status = MsgStatus::FAILED;
-                } else {
-                    _messages[i].retries++;
-                    // Backoff 35 s / 70 s / 120 s (supera ventana antiduplicados APRS-IS y aire SF12)
-                    static const uint32_t kRetryDelaysMs[3] = {70000UL, 120000UL, 120000UL};
-                    _messages[i].nextRetryMs = now + kRetryDelaysMs[_messages[i].retries - 1];
-                    out = _messages[i];
-                    found = true;
-                    break;
+            if (!_messages[i].outgoing ||
+                _messages[i].status != MsgStatus::PENDING ||
+                (int32_t)(now - _messages[i].nextRetryMs) < 0) {
+                continue;
+            }
+
+            if (_messages[i].retries >= 3) {
+                _messages[i].status = MsgStatus::FAILED;
+                continue;
+            }
+
+            bool useRf = isRfPeerCb ? isRfPeerCb(_messages[i].peer) : true;
+
+            // En rutas RF/iGate el primer reintento espera 60 s desde el envio inicial
+            // sin consumir intentos (los ACKs en doble iGate tardan 13-25 s).
+            if (useRf && _messages[i].retries == 0 && _messages[i].timestampMs != 0) {
+                uint32_t elapsed = now - _messages[i].timestampMs;
+                if (elapsed < RF_RETRY_INITIAL_MS) {
+                    _messages[i].nextRetryMs = _messages[i].timestampMs + RF_RETRY_INITIAL_MS;
+                    continue;
                 }
             }
+
+            // Espaciado minimo entre reintentos para evitar rafagas (8 s en RF, 2 s en IS)
+            uint32_t lastTxMs = useRf ? _lastRfRetryTxMs : _lastIsRetryTxMs;
+            uint32_t minGapMs = useRf ? RF_MIN_RETRY_GAP_MS : IS_MIN_RETRY_GAP_MS;
+            if (lastTxMs != 0 && (now - lastTxMs) < minGapMs) {
+                continue;
+            }
+
+            _messages[i].retries++;
+            // Backoff: IS puro 35/70/120 s (~5.75 min), rutas RF/iGate 60/120/180 s (9 min)
+            static const uint32_t kIsRetryDelaysMs[3] = {70000UL, 120000UL, 120000UL};
+            static const uint32_t kRfRetryDelaysMs[3] = {120000UL, 180000UL, 180000UL};
+            const uint32_t* delays = useRf ? kRfRetryDelaysMs : kIsRetryDelaysMs;
+            _messages[i].nextRetryMs = now + delays[_messages[i].retries - 1];
+
+            if (useRf) _lastRfRetryTxMs = now;
+            else _lastIsRetryTxMs = now;
+
+            out = _messages[i];
+            found = true;
+            break;
         }
         xSemaphoreGive(_mutex);
     }
