@@ -2,8 +2,8 @@
 
 Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 LoRa UHF, GPS, pantalla táctil, trackball y teclado QWERTY) acompañado de un **Estudio Web todo-en-uno** para flasheo por USB-C, configuración del equipo, gestión de capas (`/maps/layers.json`) y precarga/auditoría de mapas offline.
 
-* **Pre-release actual (rama `main`):** `v0.1.0-beta.6` *(anterior: `v0.1.0-beta.5`)*
-* **Hoja de Ruta:** [`docs/ROADMAP.md`](docs/ROADMAP.md)
+* **Último release publicado:** `v0.1.0-beta.6` *(anterior: `v0.1.0-beta.5`; desarrollo en `main`: `0.2.0-dev`)*
+* **Cambios y Hoja de Ruta:** [`CHANGELOG.md`](CHANGELOG.md) · [`docs/ROADMAP.md`](docs/ROADMAP.md)
 * **Estudio Web (Flasheo USB-C + Config + Mapas SD):** <https://aguayoki.github.io/TDeck-APRS/>
 * **Releases y Binarios Unificados:** <https://github.com/aguayoki/TDeck-APRS/releases>
 
@@ -218,16 +218,18 @@ python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
 ```text
 ├── .github/workflows/
 │   ├── pages.yml               # Despliegue del Estudio Web + firmware/latest.json en Pages
-│   └── release.yml             # Compilación y publicación de binarios merged en Releases
+│   └── release.yml             # Guard de versión (defaults.h == tag) y publicación en Releases
 ├── docs/
-│   └── ROADMAP.md              # Hoja de ruta pública (beta.6 -> v0.2.0 -> Modo Activador *OTA -> v1.x)
+│   └── ROADMAP.md              # Hoja de ruta pública (beta.6 -> v0.2.0 -> Modo Activador -> /refs/ -> v0.5.0+)
 ├── include/
-│   ├── defaults.h              # Versión (FW_VERSION), LoRa SF12 y paths RF por defecto
+│   ├── defaults.h              # Versión base (FW_VERSION), LoRa SF12 y paths RF por defecto
 │   ├── pin_config.h            # Mapa de pines hardware LilyGO T-Deck Plus
 │   ├── custom_characters.h     # Iconografía de símbolos APRS 16x14
 │   └── types.h                 # Estructuras globales de estado, capas (MapLayer), estaciones y mensajes
 ├── scripts/
+│   ├── set_version.py          # Resolución automática de FW_VERSION y ENABLE_AUTO_DEBUG_LOG
 │   └── merge_bin.py            # Script post-build PlatformIO para generar imagen 0x0
+├── CHANGELOG.md                # Historial de cambios por versión
 ├── src/
 │   ├── main.cpp                # Inicialización, log RST, tareas FreeRTOS (Core 0/1) y bucle GPS
 │   ├── core/                   # ConfigManager, MessageStore (/msgs/history.tsv), AudioManager y DebugLog (AutoLog+RTC)
@@ -243,13 +245,32 @@ python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
 
 ## Compilación desde el Código Fuente (Desarrolladores)
 
-Si deseas modificar el firmware localmente con **PlatformIO**:
+Si deseas compilar el firmware localmente con **PlatformIO**, elige entre un **release etiquetado** o la rama de **desarrollo activo (`main`)**:
 
 ```bash
 git clone https://github.com/aguayoki/TDeck-APRS.git
 cd TDeck-APRS
+
+# Opción A: compilar la última pre-release publicada (recomendado para uso normal)
+git checkout v0.1.0-beta.6
+
+# Opción B: compilar el desarrollo actual en main (identificado como 0.2.0-dev.*)
+# git checkout main
+
 pio run
 ```
+
+El script pre-build `scripts/set_version.py` asigna automáticamente `FW_VERSION` y `ENABLE_AUTO_DEBUG_LOG`:
+
+| Origen del código | `FW_VERSION` compilada | `AutoLog` SD + RTC |
+| :--- | :--- | :---: |
+| Tag exacto limpio (`git checkout v0.1.0-beta.6`) | `0.1.0-beta.6` | `ON` (`-beta`) |
+| Tag estable o RC limpio (`v0.2.0`, `v1.0.0-rc.1`) | `0.2.0` / `1.0.0-rc.1` | `OFF` *(excluido)* |
+| Commit limpio en `main` sin tag | `<core>-dev.YYYYMMDD.g<hash>` | `ON` (`-dev`) |
+| Árbol con cambios sin commitear | `<core>-dev.YYYYMMDD.g<hash>.d<HHMM>` | `ON` (`-dev`) |
+| ZIP/tarball sin `.git` | Valor de `include/defaults.h` | Según `-dev`/`-beta` |
+
+*(Los ZIP de **Releases** llevan `include/defaults.h` idéntico al tag —validado automáticamente por `.github/workflows/release.yml`—; el ZIP de **`main`** compila como `0.2.0-dev`. Para sobrescribir manualmente en pruebas locales, exporta `TDECK_FW_VERSION` o `TDECK_AUTO_DEBUG_LOG=0|1` antes de `pio run`.)*
 
 Al finalizar, PlatformIO ejecutará automáticamente `scripts/merge_bin.py` y dejará el binario listo para flashear en `0x0` dentro de `.pio/build/<entorno>/CA3EAP-TDeck-merged.bin`.
 
@@ -259,10 +280,10 @@ Al finalizar, PlatformIO ejecutará automáticamente `scripts/merge_bin.py` y de
 
 La hoja de ruta completa está disponible en [`docs/ROADMAP.md`](docs/ROADMAP.md). Los próximos hitos principales son:
 
-* **Estabilidad `v0.1.0-beta.6`:** validación en terreno (`CA3EAP-7` y `CA3AHT-12`).
-* **`v0.2.0` (Optimización RF y Mensajería):** CAD (`Listen-Before-Talk`) en `SX1262`, decodificación Mic-E en RX, rumbo/velocidad (`ccc/sss`) en balizas móviles, protección por voltaje bajo y guard de vuelo.
-* **Prioridad de Producto — Modo Activador (`*OTA`):** referencias `*OTA` en mapas, pantalla dedicada para activaciones en terreno y envío de spots vía bot **`APSPOT`**.
-* **Evolución `v1.x`:** presets **APRSThursday** (`ANSRVR`), modo `iGate RX` / `Digipeater` fill-in, registro de rutas `.gpx` y cliente Winlink (`WLNK-1`).
+* **`v0.2.0` *(en desarrollo — `0.2.0-dev`)*:** Equiparar radio y mensajería con optimizaciones de `CA2RXU` (CAD `SF12`, rumbo/velocidad `ccc/sss` en TX, guard de vuelo `WIDE1-1`, comentario alternado con voltaje/`%`, protección de batería crítica, compresión de spam Wi-Fi, decodificación Mic-E en RX y preset `APRSThursday`).
+* **`v0.3.0`:** **Modo Activador** en terreno con pantalla dedicada, formulario guiado para spots **`APSPOT`** y mejoras de UX (refinamiento visual TX/ACK y comentarios rápidos).
+* **`v0.4.0`:** **Catálogo offline genérico (`/refs/`)** para programas `*OTA` y locales (como `AVENTURAK`) con búsqueda por cercanía, `Target` directo y precarga en `APSPOT`.
+* **`v0.5.0+`:** Modo **`iGate RX`** en `EST. FIJA`, grabación de rutas **`.gpx`** y cliente **Winlink (`WLNK-1`)**.
 
 ---
 

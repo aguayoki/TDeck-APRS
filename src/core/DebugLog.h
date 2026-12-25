@@ -35,7 +35,7 @@ struct DebugEntry {
     uint32_t ms;
     DebugCat cat;
     bool isError;
-    char text[120];
+    char text[140];
 };
 
 struct DebugStats {

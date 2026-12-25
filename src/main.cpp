@@ -5,6 +5,7 @@
 #include <TinyGPSPlus.h>
 #include <ctime>
 #include <esp_system.h>
+#include <esp_sleep.h>
 #include <esp_heap_caps.h>
 
 #include "pin_config.h"
@@ -477,6 +478,18 @@ void loop() {
     static uint32_t lastBatMs = 0;
     static uint32_t lastBatLogMs = 0;
     static uint32_t batFilteredMv = 0;
+    static uint8_t batLowCount = 0;
+    static uint8_t batCritCount = 0;
+    static bool batSavingActive = false;
+    static bool batDisabledWifi = false;
+
+    constexpr uint32_t kBatAdcMinValidMv = 2000U;   // Ignora lecturas flotantes / ADC anomalo
+    constexpr uint32_t kBatWarnMv = 3450U;          // ~7% Li-Po 1S: modo ahorro (Wi-Fi OFF)
+    constexpr uint32_t kBatWarnRecoverMv = 3550U;   // ~15%: histeresis de recuperacion
+    constexpr uint32_t kBatCritSleepMv = 3300U;     // 0% Li-Po 1S: proteccion deep sleep
+    constexpr uint8_t kBatWarnConfirmSamples = 3U;  // 9 s seguidos
+    constexpr uint8_t kBatSleepConfirmSamples = 5U; // 15 s seguidos
+
     if (lastBatMs == 0 || (millis() - lastBatMs >= 3000UL)) {
         lastBatMs = millis();
         uint32_t mvRaw = sampleBatteryMv();
@@ -494,6 +507,7 @@ void loop() {
             }
         }
         sysState.batteryPct = lipoMvToPct(batFilteredMv);
+        transportMgr.setBatteryTelemetry((uint16_t)constrain(batFilteredMv, 0UL, 65535UL));
 
         if (lastBatLogMs == 0 || prevExt != sysState.externalPower || (millis() - lastBatLogMs >= 300000UL)) {
             lastBatLogMs = millis();
@@ -501,10 +515,59 @@ void loop() {
                            (unsigned long)mvRaw, (unsigned long)batFilteredMv,
                            (unsigned)sysState.batteryPct, (int)sysState.externalPower);
         }
+
+        if (sysState.externalPower || mvRaw <= kBatAdcMinValidMv) {
+            batLowCount = 0;
+            batCritCount = 0;
+            if (batSavingActive && sysState.externalPower) {
+                DebugLog::logf(DebugCat::SYS, false, "BAT recuperada %lumV ext:1",
+                               (unsigned long)batFilteredMv);
+                if (batDisabledWifi && sysState.transportMode != TransportMode::LORA_ONLY) {
+                    transportMgr.setWifiPower(true);
+                }
+                batSavingActive = false;
+                batDisabledWifi = false;
+            }
+        } else {
+            if (batFilteredMv <= kBatWarnMv) {
+                if (batLowCount < 255U) batLowCount++;
+                if (!batSavingActive && batLowCount >= kBatWarnConfirmSamples) {
+                    batSavingActive = true;
+                    DebugLog::logf(DebugCat::SYS, true, "BAT BAJA %lumV (%u%%) -> ahorro WiFi OFF",
+                                   (unsigned long)batFilteredMv, (unsigned)sysState.batteryPct);
+                    if (sysState.wifiEnabled) {
+                        batDisabledWifi = true;
+                        transportMgr.setWifiPower(false);
+                    }
+                }
+            } else if (batFilteredMv >= kBatWarnRecoverMv) {
+                batLowCount = 0;
+                if (batSavingActive) {
+                    batSavingActive = false;
+                    batDisabledWifi = false;
+                }
+            }
+
+            if (batFilteredMv <= kBatCritSleepMv && mvRaw <= kBatCritSleepMv) {
+                if (batCritCount < 255U) batCritCount++;
+                if (batCritCount >= kBatSleepConfirmSamples) {
+                    DebugLog::logf(DebugCat::SYS, true, "BAT CRIT %lumV -> deep sleep",
+                                   (unsigned long)batFilteredMv);
+                    transportMgr.setWifiPower(false);
+                    transportMgr.setLoraPower(false);
+                    delay(50);
+                    digitalWrite(BOARD_POWERON, LOW);
+                    esp_deep_sleep_start();
+                }
+            } else {
+                batCritCount = 0;
+            }
+        }
     }
 
-    transportMgr.checkBeaconSchedule();
+    // Drena paquetes RX pendientes antes de evaluar el envio de baliza
     transportMgr.loopRadio();
+    transportMgr.checkBeaconSchedule();
 
     if (sysState.unreadMessages > prevUnread) {
         prevUnread = sysState.unreadMessages;

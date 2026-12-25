@@ -4,7 +4,9 @@
 #include "core/DebugLog.h"
 #include <WiFi.h>
 #include <WiFiClient.h>
+#include <esp_system.h>
 #include <freertos/portmacro.h>
+#include <freertos/task.h>
 #include <ctime>
 #include <cmath>
 
@@ -12,6 +14,21 @@ static WiFiClient aprsClient;
 static SemaphoreHandle_t s_netMutex = nullptr;
 static bool s_prevWifiConn = false;
 static bool s_prevIsConn = false;
+static bool s_wasAirborne = false;
+static uint32_t s_wifiRetryAttempts = 0;
+static uint32_t s_lastWifiTryLogMs = 0;
+static uint32_t s_wifiNextRetryGapMs = 12000UL;
+static constexpr uint32_t kWifiRetryFastGapMs = 12000UL;
+static constexpr uint32_t kWifiRetrySlowGapMs = 25000UL;
+static constexpr uint32_t kWifiRetryFastLimit = 6UL;      // 2 barridos de 3 slots
+static constexpr uint32_t kWifiQuietLogMs = 300000UL;     // Resumen cada 5 min sin red
+static constexpr uint32_t kBeaconCommentEveryN = 3U;      // Comentario completo en RF cada 3 balizas
+static constexpr float kAirborneSpeedKmh = 200.0f;
+static constexpr float kAirborneAltM = 9000.0f;
+static constexpr uint8_t kCadMaxBusyRetries = 4U;
+static constexpr uint32_t kBeaconRetryCooldownMs = 30000UL;    // Cooldown anti-rafaga ante fallo real TX
+static constexpr uint32_t kBeaconSosRetryCooldownMs = 15000UL;
+static constexpr uint32_t kBeaconSosWaitLogMs = 60000UL;       // Recordatorio periodico solo en SOS
 static char s_isLineBuf[256];
 static size_t s_isLineLen = 0;
 static bool s_isLineOverflow = false;
@@ -215,6 +232,29 @@ static inline bool isRfOnlyAprsMode(TransportMode m) {
     return (m == TransportMode::LORA_ONLY || m == TransportMode::RF_WIFI_MAP);
 }
 
+static const char* unavailableBeaconReason(const SystemState* state, bool radioReady) {
+    if (!state) return "estado invalido";
+    bool isReady = state->wifiEnabled && state->aprsIsConnected;
+    bool rfReady = radioReady && state->loraEnabled;
+
+    if (state->transportMode == TransportMode::WIFI_IS) {
+        if (!state->wifiEnabled) return "WiFi OFF";
+        if (!state->aprsIsConnected) return "IS sin conexion";
+        return nullptr;
+    }
+    if (isRfOnlyAprsMode(state->transportMode)) {
+        if (!radioReady) return "SX1262 no init";
+        if (!state->loraEnabled) return "LoRa SLEEP";
+        return nullptr;
+    }
+    // AUTO_HYBRID
+    if (!isReady && !rfReady) {
+        if (!radioReady) return "IS OFF y SX1262 no init";
+        if (!state->loraEnabled) return "IS OFF y LoRa SLEEP";
+    }
+    return nullptr;
+}
+
 static void flushDuePendingIsAcks(SystemState* state) {
     if (!state) return;
     if (!state->wifiEnabled || isRfOnlyAprsMode(state->transportMode)) {
@@ -406,13 +446,39 @@ static bool wasRecentlySeenViaIgateRf(const char* call) {
     return isPeerInWindow(s_igateRfHeard, kIgateRfHeardMax, call);
 }
 
+static bool isAirbornePosition(const SystemState* state) {
+    if (!state || !state->hasValidPosition || state->posSource != PositionSource::GPS_LIVE) {
+        return false;
+    }
+    return (state->speedKmh > kAirborneSpeedKmh || state->altitudeM > kAirborneAltM);
+}
+
 static const char* resolveRfPath(ConfigManager* config, const SystemState* state, bool isSos) {
+    bool airborne = isAirbornePosition(state);
+    if (airborne != s_wasAirborne) {
+        s_wasAirborne = airborne;
+        if (airborne && state) {
+            DebugLog::logf(DebugCat::RF, false, "Guard vuelo: path omitido (%.0fkm/h %.0fm)",
+                           state->speedKmh, state->altitudeM);
+        } else {
+            DebugLog::log(DebugCat::RF, false, "Guard vuelo OFF: path normal");
+        }
+    }
+    // En vuelo (>200 km/h o >9000 m) no usar WIDE1-1/WIDE2-1 para evitar saturar digipeaters
+    if (airborne) return "";
     if (isSos) return DEFAULT_APRS_SOS_PATH;
     if (config && state) {
         const char* p = config->getAprsPath(state->aprsPathIdx);
         if (p && p[0] != '\0') return p;
     }
     return DEFAULT_APRS_PATH;
+}
+
+static String buildRfAprsFrame(const char* srcCall, const char* path, const char* infoPayload) {
+    if (path && path[0] != '\0') {
+        return String(srcCall) + ">" + String(APRS_TOCALL) + "," + String(path) + ":" + String(infoPayload);
+    }
+    return String(srcCall) + ">" + String(APRS_TOCALL) + ":" + String(infoPayload);
 }
 
 static const char* degToCardinalEs(int deg) {
@@ -954,8 +1020,20 @@ bool TransportManager::begin(SemaphoreHandle_t spiMutex, SPIClass* spi,
     }
     s_prevWifiConn = false;
     s_prevIsConn = false;
+    s_wasAirborne = false;
+    s_wifiRetryAttempts = 0;
+    s_lastWifiTryLogMs = 0;
+    s_wifiNextRetryGapMs = kWifiRetryFastGapMs;
     s_isLineLen = 0;
     s_isLineOverflow = false;
+    _lastBeaconMs = 0;
+    _lastBeaconAttemptMs = 0;
+    _lastBeaconWaitLogMs = 0;
+    _beaconWaitActive = false;
+    _beaconTrackInit = false;
+    _lastScheduledTransport = _state->transportMode;
+    _lastScheduledIsConn = false;
+    _lastScheduledLoraEn = _state->loraEnabled;
 
     DebugLog::logf(DebugCat::SYS, false, "FW v%s", FW_VERSION);
 
@@ -977,12 +1055,12 @@ bool TransportManager::begin(SemaphoreHandle_t spiMutex, SPIClass* spi,
             boostRc = (int16_t)_radio->setRxBoostedGainMode(true);
             _radio->setCRC(true);
             _radio->setDio1Action(onLoraDio1Rise);
-            loraRxFlag = false;
             if (_state->loraEnabled) {
                 _radio->startReceive();
             } else {
                 _radio->sleep();
             }
+            loraRxFlag = false;
             ok = true;
         }
         xSemaphoreGive(_spiMutex);
@@ -1016,12 +1094,12 @@ void TransportManager::applyRadioConfig() {
         _radio->setFrequency(freqMhz);
         _radio->setOutputPower(pwrDbm);
         boostRc = (int16_t)_radio->setRxBoostedGainMode(true);
-        loraRxFlag = false;
         if (_state->loraEnabled) {
             _radio->startReceive();
         } else {
             _radio->sleep();
         }
+        loraRxFlag = false;
         xSemaphoreGive(_spiMutex);
     }
 
@@ -1039,8 +1117,8 @@ void TransportManager::setLoraPower(bool enable) {
         if (enable) {
             _radio->standby();
             _radio->setRxBoostedGainMode(true);
-            loraRxFlag = false;
             _radio->startReceive();
+            loraRxFlag = false;
         } else {
             _radio->sleep();
         }
@@ -1071,6 +1149,9 @@ void TransportManager::setWifiPower(bool enable) {
     } else {
         s_prevWifiConn = false;
         s_prevIsConn = false;
+        s_wifiRetryAttempts = 0;
+        s_lastWifiTryLogMs = 0;
+        s_wifiNextRetryGapMs = kWifiRetryFastGapMs;
         WiFi.mode(WIFI_STA);
         configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2);
         _lastWifiAttemptMs = 0;
@@ -1099,7 +1180,11 @@ String TransportManager::formatAprsLon(double lon) {
     return String(buf);
 }
 
-bool TransportManager::transmitLoraAx25(const String& aprsPayload) {
+void TransportManager::setBatteryTelemetry(uint16_t mv) {
+    _batteryMv = mv;
+}
+
+bool TransportManager::transmitLoraAx25(const String& aprsPayload, bool bypassCad) {
     if (!_radio) {
         DebugLog::log(DebugCat::RF, true, "TX omitido: SX1262 no init");
         return false;
@@ -1119,15 +1204,74 @@ bool TransportManager::transmitLoraAx25(const String& aprsPayload) {
 
     bool sent = false;
     int16_t rc = -999;
-    if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(1500)) == pdTRUE) {
-        rc = (int16_t)_radio->transmit(buf, len + 3);
-        loraRxFlag = false;
-        _radio->startReceive();
-        xSemaphoreGive(_spiMutex);
-        if (rc == RADIOLIB_ERR_NONE) {
-            _state->loraTxCount++;
-            sent = true;
+    uint8_t cadBusyCount = 0;
+    bool cadErr = false;
+    int16_t cadErrCode = 0;
+    bool cadForced = false;
+    bool lockTimedOut = false;
+
+    // Ventana ajustada a SF12 (~2.5-3.9 s en aire): 4 intentos x 700-1200 ms (~2.8-4.8 s)
+    static const uint16_t kCadBaseDelayMs[kCadMaxBusyRetries] = {700, 700, 700, 700};
+    static const uint16_t kCadJitterMs[kCadMaxBusyRetries]    = {500, 500, 500, 500};
+
+    // CAD / Listen-Before-Talk en SX1262 (sin retener _spiMutex durante los backoff)
+    for (uint8_t attempt = 0; attempt <= kCadMaxBusyRetries; attempt++) {
+        bool needWait = false;
+        uint32_t waitMs = 0;
+
+        if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(1500)) != pdTRUE) {
+            lockTimedOut = true;
+            break;
         }
+
+        bool clearToTx = bypassCad || (attempt == kCadMaxBusyRetries);
+        if (!clearToTx) {
+            int16_t cadRc = (int16_t)_radio->scanChannel();
+            if (cadRc == RADIOLIB_LORA_DETECTED) {
+                cadBusyCount++;
+                // Restaura RX y limpia CAD_DONE antes de liberar SPI durante el backoff
+                _radio->startReceive();
+                loraRxFlag = false;
+                needWait = true;
+                waitMs = kCadBaseDelayMs[attempt] + (esp_random() % (kCadJitterMs[attempt] + 1U));
+            } else if (cadRc == RADIOLIB_CHANNEL_FREE || cadRc == RADIOLIB_ERR_NONE) {
+                clearToTx = true;
+            } else {
+                // Error inesperado de CAD: no bloquea TX, continua en modo directo
+                cadErr = true;
+                cadErrCode = cadRc;
+                clearToTx = true;
+            }
+        } else if (!bypassCad && attempt == kCadMaxBusyRetries) {
+            cadForced = true;
+        }
+
+        if (clearToTx) {
+            rc = (int16_t)_radio->transmit(buf, len + 3);
+            _radio->startReceive();
+            loraRxFlag = false; // Limpia TX_DONE tras volver a RX para evitar falsa lectura en Core 1
+            xSemaphoreGive(_spiMutex);
+            if (rc == RADIOLIB_ERR_NONE) {
+                _state->loraTxCount++;
+                sent = true;
+            }
+            break;
+        }
+
+        xSemaphoreGive(_spiMutex);
+        if (needWait) {
+            vTaskDelay(pdMS_TO_TICKS(waitMs));
+        }
+    }
+
+    if (cadErr) {
+        DebugLog::logf(DebugCat::RF, true, "CAD err %d -> TX directo", cadErrCode);
+    } else if (cadBusyCount > 0) {
+        DebugLog::logf(DebugCat::RF, false, "CAD ocupado x%u -> %s",
+                       (unsigned)cadBusyCount, cadForced ? "TX forzado" : "TX libre");
+    }
+    if (lockTimedOut) {
+        DebugLog::log(DebugCat::RF, true, "TX omitido: SPI ocupado");
     }
 
     DebugLog::recordRfTx(sent, rc, aprsPayload.c_str());
@@ -1153,19 +1297,51 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
         cmtBuf[sizeof(cmtBuf) - 1] = '\0';
     }
 
+    // Rumbo/velocidad APRS (ccc/sss en grados/nudos) solo con GPS en vivo y en movimiento
+    char csBuf[10] = "";
+    if (_state->posSource == PositionSource::GPS_LIVE &&
+        _state->operatingMode != OperatingMode::FIXED &&
+        _state->speedKmh >= 4.0f) {
+        int knots = (int)lroundf(_state->speedKmh / 1.852f);
+        if (knots < 1) knots = 1;
+        if (knots > 999) knots = 999;
+        float normHdg = fmodf(fmodf(_state->lastValidHeading, 360.0f) + 360.0f, 360.0f);
+        int hdg = (int)lroundf(normHdg);
+        if (hdg <= 0 || hdg > 360) hdg = 360; // APRS 1.0.1: 360 = Norte (000 = desconocido)
+        snprintf(csBuf, sizeof(csBuf), "%03d/%03d", hdg, knots);
+    }
+
+    // Telemetria compacta de bateria (bajo USB el ADC lee el riel de 5V, no la celda Li-Po)
+    char batFull[12] = "";
+    char batShort[16] = "";
+    if (_state->externalPower) {
+        strncpy(batFull, " USB", sizeof(batFull) - 1);
+        strncpy(batShort, " USB", sizeof(batShort) - 1);
+    } else if (_batteryMv > 2000U) {
+        snprintf(batFull, sizeof(batFull), " %.2fV", _batteryMv / 1000.0f);
+        snprintf(batShort, sizeof(batShort), " %.2fV %u%%",
+                 _batteryMv / 1000.0f, (unsigned)_state->batteryPct);
+    }
+
     int altFeet = (int)round(_state->altitudeM * 3.28084f);
-    char info[120];
-    snprintf(info, sizeof(info), "!%s/%s%c/A=%06d %s",
-             latStr.c_str(), lonStr.c_str(), sym, constrain(altFeet, -999, 999999), cmtBuf);
+    long altClamped = (long)constrain(altFeet, -999, 999999);
+
+    char infoFull[148];
+    snprintf(infoFull, sizeof(infoFull), "!%s/%s%c%s/A=%06ld %s%s",
+             latStr.c_str(), lonStr.c_str(), sym, csBuf, altClamped, cmtBuf, batFull);
+
+    char infoCompact[88];
+    snprintf(infoCompact, sizeof(infoCompact), "!%s/%s%c%s/A=%06ld%s",
+             latStr.c_str(), lonStr.c_str(), sym, csBuf, altClamped, batShort);
 
     bool okRf = false;
     bool okIs = false;
 
-    // Intenta APRS-IS primero bajo s_netMutex; si el socket murio, AUTO_HYBRID cae a RF de inmediato
+    // Intenta APRS-IS primero bajo s_netMutex; en IS siempre sale comentario completo
     bool tryIs = !isRfOnlyAprsMode(_state->transportMode) &&
                  _state->wifiEnabled && _state->aprsIsConnected;
     if (tryIs) {
-        String isPkt = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) + ",TCPIP*:" + String(info);
+        String isPkt = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) + ",TCPIP*:" + String(infoFull);
         okIs = isSendLineLocked(isPkt.c_str(), _state);
         DebugLog::recordIsTx(okIs, isPkt.c_str());
     }
@@ -1174,10 +1350,14 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
     bool sendRf = isRfOnlyAprsMode(_state->transportMode) ||
                   (_state->transportMode == TransportMode::AUTO_HYBRID && (isSos || !okIs));
     if (sendRf) {
+        bool hasCustom = (customComment && customComment[0] != '\0');
+        bool fullOnRf = isSos || hasCustom || ((_rfBeaconTxCount % kBeaconCommentEveryN) == 0);
         const char* path = resolveRfPath(_config, _state, isSos);
-        String packet = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) +
-                        "," + String(path) + ":" + String(info);
-        okRf = transmitLoraAx25(packet);
+        String packet = buildRfAprsFrame(_state->activeCallsign, path, fullOnRf ? infoFull : infoCompact);
+        okRf = transmitLoraAx25(packet, isSos);
+        if (okRf) {
+            _rfBeaconTxCount++;
+        }
     }
 
     uint8_t okMask = (okRf ? 0x01 : 0x00) | (okIs ? 0x02 : 0x00);
@@ -1188,16 +1368,28 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
 
     if (okRf || okIs) {
         signalTxAnim(_state, 1, okMask, true);
-        _lastBeaconMs = millis();
+        uint32_t okNow = millis();
+        _lastBeaconMs = (okNow == 0) ? 1UL : okNow;
+        _lastBeaconAttemptMs = 0;
+        _lastBeaconWaitLogMs = 0;
+        _beaconWaitActive = false;
         _lastBeaconLat = _state->lat;
         _lastBeaconLon = _state->lon;
         _lastBeaconHeading = _state->lastValidHeading;
     } else {
+        uint32_t failNow = millis();
+        _lastBeaconAttemptMs = (failNow == 0) ? 1UL : failNow;
         signalTxAnim(_state, 1, attemptMask, false);
-        DebugLog::logf(DebugCat::SYS, true, "Baliza fallida (modo=%d L=%d IS=%d)",
-                       (int)_state->transportMode,
-                       (int)_state->loraEnabled,
-                       (int)_state->aprsIsConnected);
+        bool actuallyTried = tryIs || (sendRf && _radio != nullptr && _state->loraEnabled);
+        const char* skipReason = actuallyTried ? nullptr : unavailableBeaconReason(_state, _radio != nullptr);
+        if (skipReason) {
+            DebugLog::logf(DebugCat::SYS, isSos, "Baliza omitida: %s", skipReason);
+        } else {
+            DebugLog::logf(DebugCat::SYS, true, "Baliza fallida (modo=%d L=%d IS=%d)",
+                           (int)_state->transportMode,
+                           (int)_state->loraEnabled,
+                           (int)_state->aprsIsConnected);
+        }
     }
     return (okRf || okIs);
 }
@@ -1230,8 +1422,7 @@ bool TransportManager::sendAprsMessagePacket(const char* addressee, const char* 
                   (_state->transportMode == TransportMode::AUTO_HYBRID && (!okIs || peerOnRf));
     if (sendRf) {
         const char* path = resolveRfPath(_config, _state, false);
-        String rfPkt = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) +
-                       "," + String(path) + ":" + String(payload);
+        String rfPkt = buildRfAprsFrame(_state->activeCallsign, path, payload);
         okRf = transmitLoraAx25(rfPkt);
     }
     uint8_t okMask = (okRf ? 0x01 : 0x00) | (okIs ? 0x02 : 0x00);
@@ -1292,46 +1483,85 @@ void TransportManager::checkBeaconSchedule() {
     if (_config && _config->isUnconfiguredCallsign(*_state)) return;
 
     uint32_t now = millis();
+    bool isConn = _state->wifiEnabled && _state->aprsIsConnected;
+
+    // Detecta transiciones de transporte/canal para disparar baliza pendiente de inmediato
+    if (!_beaconTrackInit) {
+        _beaconTrackInit = true;
+        _lastScheduledTransport = _state->transportMode;
+        _lastScheduledIsConn = isConn;
+        _lastScheduledLoraEn = _state->loraEnabled;
+    } else {
+        bool modeChanged = (_state->transportMode != _lastScheduledTransport);
+        bool isCameUp = (!_lastScheduledIsConn && isConn);
+        bool loraCameUp = (!_lastScheduledLoraEn && _state->loraEnabled);
+        if (modeChanged || isCameUp || loraCameUp) {
+            _lastBeaconAttemptMs = 0;
+            _lastBeaconWaitLogMs = 0;
+            _beaconWaitActive = false;
+        }
+        _lastScheduledTransport = _state->transportMode;
+        _lastScheduledIsConn = isConn;
+        _lastScheduledLoraEn = _state->loraEnabled;
+    }
+
     if (_lastBeaconMs == 0 && now < 8000UL) return;
 
-    if (_state->sosActive) {
-        if (now - _lastBeaconMs >= 60000UL) {
-            sendPositionBeacon(true, nullptr);
-        }
-        return;
-    }
-
-    if (!_state->smartBeaconing || _state->operatingMode == OperatingMode::FIXED) {
+    bool due = false;
+    bool sendAsSos = _state->sosActive;
+    if (sendAsSos) {
+        due = (_lastBeaconMs == 0 || (now - _lastBeaconMs >= 60000UL));
+    } else if (!_state->smartBeaconing || _state->operatingMode == OperatingMode::FIXED) {
         uint32_t interval = (_state->operatingMode == OperatingMode::FIXED) ? 600000UL : BEACON_INTERVAL_MS;
-        if (_lastBeaconMs == 0 || (now - _lastBeaconMs >= interval)) {
-            sendPositionBeacon(false, nullptr);
+        due = (_lastBeaconMs == 0 || (now - _lastBeaconMs >= interval));
+    } else {
+        float spd = _state->speedKmh;
+        uint32_t intervalMs = 180000UL;
+        float turnThreshold = 32.0f;
+
+        if (_state->operatingMode == OperatingMode::WALK) {
+            intervalMs = (spd > 2.0f) ? 60000UL : 180000UL;
+            turnThreshold = 40.0f;
+        } else if (_state->operatingMode == OperatingMode::BIKE) {
+            intervalMs = (spd > 8.0f) ? 35000UL : 120000UL;
+            turnThreshold = 30.0f;
+        } else if (_state->operatingMode == OperatingMode::DRIVE) {
+            if (spd >= 70.0f) intervalMs = 20000UL;
+            else if (spd >= 25.0f) intervalMs = 35000UL;
+            else intervalMs = 120000UL;
+            turnThreshold = 25.0f;
+        }
+
+        float hdgDiff = fabs(fmod(_state->lastValidHeading - _lastBeaconHeading + 540.0f, 360.0f) - 180.0f);
+        bool turnTrigger = (spd >= 5.0f) && (hdgDiff >= turnThreshold) && (now - _lastBeaconMs >= 15000UL);
+        due = (_lastBeaconMs == 0 || (now - _lastBeaconMs >= intervalMs) || turnTrigger);
+    }
+
+    if (!due) return;
+
+    // Sin canal TX disponible: registra aviso unico (o cada 60 s en SOS) sin martillar ni animar error
+    const char* waitReason = unavailableBeaconReason(_state, _radio != nullptr);
+    if (waitReason) {
+        bool shouldLog = !_beaconWaitActive ||
+                         (sendAsSos && (_lastBeaconWaitLogMs == 0 || (now - _lastBeaconWaitLogMs >= kBeaconSosWaitLogMs)));
+        if (shouldLog) {
+            _beaconWaitActive = true;
+            _lastBeaconWaitLogMs = (now == 0) ? 1UL : now;
+            DebugLog::logf(DebugCat::SYS, sendAsSos, "Baliza en espera: %s", waitReason);
         }
         return;
     }
 
-    float spd = _state->speedKmh;
-    uint32_t intervalMs = 180000UL;
-    float turnThreshold = 32.0f;
+    _beaconWaitActive = false;
+    _lastBeaconWaitLogMs = 0;
 
-    if (_state->operatingMode == OperatingMode::WALK) {
-        intervalMs = (spd > 2.0f) ? 60000UL : 180000UL;
-        turnThreshold = 40.0f;
-    } else if (_state->operatingMode == OperatingMode::BIKE) {
-        intervalMs = (spd > 8.0f) ? 35000UL : 120000UL;
-        turnThreshold = 30.0f;
-    } else if (_state->operatingMode == OperatingMode::DRIVE) {
-        if (spd >= 70.0f) intervalMs = 20000UL;
-        else if (spd >= 25.0f) intervalMs = 35000UL;
-        else intervalMs = 120000UL;
-        turnThreshold = 25.0f;
+    // Cooldown anti-rafaga ante fallos reales de TX (socket roto, SPI ocupado, error SX1262)
+    uint32_t retryCooldown = sendAsSos ? kBeaconSosRetryCooldownMs : kBeaconRetryCooldownMs;
+    if (_lastBeaconAttemptMs != 0 && (now - _lastBeaconAttemptMs < retryCooldown)) {
+        return;
     }
 
-    float hdgDiff = fabs(fmod(_state->lastValidHeading - _lastBeaconHeading + 540.0f, 360.0f) - 180.0f);
-    bool turnTrigger = (spd >= 5.0f) && (hdgDiff >= turnThreshold) && (now - _lastBeaconMs >= 15000UL);
-
-    if (_lastBeaconMs == 0 || (now - _lastBeaconMs >= intervalMs) || turnTrigger) {
-        sendPositionBeacon(false, nullptr);
-    }
+    sendPositionBeacon(sendAsSos, nullptr);
 }
 
 void TransportManager::loopRadio() {
@@ -1356,6 +1586,11 @@ void TransportManager::loopRadio() {
     bool gotErr = false;
 
     if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+        // Re-verifica dentro de _spiMutex: Core 0 puede haber consumido TX_DONE/CAD_DONE mientras esperabamos
+        if (!loraRxFlag) {
+            xSemaphoreGive(_spiMutex);
+            return;
+        }
         loraRxFlag = false;
         rxLen = _radio->getPacketLength();
         if (rxLen > 0 && rxLen < sizeof(rxBuf)) {
@@ -1432,7 +1667,8 @@ void TransportManager::loopNetwork() {
             DebugLog::log(DebugCat::IS, true, "WiFi desconectado");
         }
 
-        if (!_state->wifiScanInProgress && (now - _lastWifiAttemptMs > 12000UL)) {
+        if (!_state->wifiScanInProgress &&
+            (_lastWifiAttemptMs == 0 || (now - _lastWifiAttemptMs > s_wifiNextRetryGapMs))) {
             _lastWifiAttemptMs = now;
             uint8_t prevSlot = _state->activeWifiSlot;
             for (int offset = 1; offset <= 3; offset++) {
@@ -1442,8 +1678,19 @@ void TransportManager::loopNetwork() {
                         WiFi.disconnect(false);
                     }
                     _state->activeWifiSlot = slot;
-                    DebugLog::logf(DebugCat::IS, false, "WiFi try R%u %.18s",
-                                   slot + 1, _state->wifiSsids[slot]);
+                    s_wifiRetryAttempts++;
+                    s_wifiNextRetryGapMs = (s_wifiRetryAttempts > kWifiRetryFastLimit)
+                                               ? kWifiRetrySlowGapMs
+                                               : kWifiRetryFastGapMs;
+                    if (s_wifiRetryAttempts <= 3UL) {
+                        s_lastWifiTryLogMs = now;
+                        DebugLog::logf(DebugCat::IS, false, "WiFi try R%u %.18s",
+                                       slot + 1, _state->wifiSsids[slot]);
+                    } else if (now - s_lastWifiTryLogMs >= kWifiQuietLogMs) {
+                        s_lastWifiTryLogMs = now;
+                        DebugLog::logf(DebugCat::IS, false, "WiFi sin red (%lu intentos)",
+                                       (unsigned long)s_wifiRetryAttempts);
+                    }
                     WiFi.begin(_state->wifiSsids[slot], _state->wifiPasses[slot]);
                     break;
                 }
@@ -1456,6 +1703,9 @@ void TransportManager::loopNetwork() {
     _state->wifiRssi = (int8_t)WiFi.RSSI();
     if (!s_prevWifiConn) {
         s_prevWifiConn = true;
+        s_wifiRetryAttempts = 0;
+        s_lastWifiTryLogMs = 0;
+        s_wifiNextRetryGapMs = kWifiRetryFastGapMs;
         DebugLog::logf(DebugCat::IS, false, "WiFi OK S%u %ddBm",
                        _state->activeWifiSlot + 1, _state->wifiRssi);
     }
@@ -1794,8 +2044,7 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
                 if (!fromInternet) {
                     if (_state->loraEnabled && _state->transportMode != TransportMode::WIFI_IS) {
                         const char* path = resolveRfPath(_config, _state, false);
-                        String ackRf = String(_state->activeCallsign) + ">" + String(APRS_TOCALL) +
-                                       "," + String(path) + ":" + ackPayload;
+                        String ackRf = buildRfAprsFrame(_state->activeCallsign, path, ackPayload.c_str());
                         int qRes = queuePendingRfAck(sender.c_str(), ackText, ackRf.c_str());
                         if (qRes == 1) {
                             DebugLog::logf(DebugCat::RF, false, "RF ACK cola %s %s", sender.c_str(), ackText);

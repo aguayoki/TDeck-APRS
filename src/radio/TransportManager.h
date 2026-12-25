@@ -21,6 +21,7 @@ public:
     bool sendPositionBeacon(bool isSos = false, const char* customComment = nullptr);
     bool sendAprsMessagePacket(const char* addressee, const char* text, uint8_t seqNum);
     bool isPeerUsingRfBackoff(const char* addressee) const;
+    void setBatteryTelemetry(uint16_t mv);
 
 private:
     SemaphoreHandle_t _spiMutex = nullptr;
@@ -30,6 +31,15 @@ private:
     SX1262* _radio = nullptr;
 
     uint32_t _lastBeaconMs = 0;
+    uint32_t _lastBeaconAttemptMs = 0;
+    uint32_t _lastBeaconWaitLogMs = 0;
+    bool _beaconWaitActive = false;
+    bool _beaconTrackInit = false;
+    TransportMode _lastScheduledTransport = TransportMode::LORA_ONLY;
+    bool _lastScheduledIsConn = false;
+    bool _lastScheduledLoraEn = false;
+    uint32_t _rfBeaconTxCount = 0;
+    uint16_t _batteryMv = 0;
     double _lastBeaconLat = 0.0;
     double _lastBeaconLon = 0.0;
     float _lastBeaconHeading = 0.0f;
@@ -38,7 +48,7 @@ private:
     uint32_t _lastAprsIsAttemptMs = 0;
     uint32_t _lastAprsIsPingMs = 0;
 
-    bool transmitLoraAx25(const String& aprsPayload);
+    bool transmitLoraAx25(const String& aprsPayload, bool bypassCad = false);
     void flushDuePendingRfAcks();
     void processIncomingAprsLine(const String& rawLine, bool fromInternet, int16_t rssi, float snr);
     void parseWeatherFields(const char* infoStr, WeatherData& wx);

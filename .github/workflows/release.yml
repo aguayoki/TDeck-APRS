@@ -42,6 +42,32 @@ jobs:
           echo "version=${FW_VER}" >> "$GITHUB_OUTPUT"
           echo "Release tag: ${RELEASE_TAG} | FW_VERSION: ${FW_VER}"
 
+      - name: Verificar que defaults.h coincida con el tag
+        env:
+          TAG_VER: ${{ steps.meta.outputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if ! [[ "$TAG_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Tag '${RELEASE_TAG}' no cumple formato SemVer (ej. v0.2.0 o v0.2.0-beta.1)"
+            exit 1
+          fi
+          DEF_VER=$(python3 -c '
+          import re
+          with open("include/defaults.h", "r", encoding="utf-8") as fh:
+              s = fh.read()
+          m = re.search(r"#define\s+FW_VERSION\s+\"([^\"]+)\"", s)
+          print(m.group(1).strip().lstrip("v") if m else "")
+          ')
+          if [ -z "$DEF_VER" ]; then
+            echo "::error::No se encontro FW_VERSION en include/defaults.h"
+            exit 1
+          fi
+          if [ "$DEF_VER" != "$TAG_VER" ]; then
+            echo "::error::include/defaults.h (${DEF_VER}) != tag (${TAG_VER}). Actualiza FW_VERSION antes de etiquetar."
+            exit 1
+          fi
+          echo "OK: include/defaults.h (${DEF_VER}) coincide con ${RELEASE_TAG}"
+
       - name: Compilar y unificar firmware
         env:
           TDECK_FW_VERSION: ${{ steps.meta.outputs.version }}

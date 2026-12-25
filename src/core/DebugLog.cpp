@@ -722,7 +722,7 @@ void DebugLog::log(DebugCat cat, bool isError, const char* msg) {
     sanitizePacket(msg, e.text, sizeof(e.text));
 
 #if AUTO_DEBUG_LOG_COMPILED
-    char lineBuf[160];
+    char lineBuf[180];
     size_t lineLen = 0;
     if (kAutoLogEnabled) {
         int n = snprintf(lineBuf, sizeof(lineBuf), "[%lu][%c]%s %s\n",
@@ -767,7 +767,7 @@ void DebugLog::log(DebugCat cat, bool isError, const char* msg) {
 }
 
 void DebugLog::logf(DebugCat cat, bool isError, const char* fmt, ...) {
-    char buf[120];
+    char buf[140];
     va_list args;
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
@@ -796,7 +796,7 @@ void DebugLog::recordRfRx(float rssi, float snr, const char* rawPacket) {
     s_version++;
     portEXIT_CRITICAL(&s_mux);
 
-    char clean[100];
+    char clean[116];
     sanitizePacket(rawPacket, clean, sizeof(clean));
     logf(DebugCat::RF, false, "RX %.0fdBm S%.1f %s", rssi, snr, clean);
 }
@@ -821,7 +821,7 @@ void DebugLog::recordRfTx(bool ok, int16_t errCode, const char* rawPacket) {
     s_version++;
     portEXIT_CRITICAL(&s_mux);
 
-    char clean[100];
+    char clean[116];
     sanitizePacket(rawPacket, clean, sizeof(clean));
     if (ok) logf(DebugCat::RF, false, "TX OK %s", clean);
     else    logf(DebugCat::RF, true, "TX ERR %d %s", errCode, clean);
@@ -833,7 +833,7 @@ void DebugLog::recordIsTx(bool ok, const char* rawPacket) {
     s_version++;
     portEXIT_CRITICAL(&s_mux);
 
-    char clean[100];
+    char clean[116];
     sanitizePacket(rawPacket, clean, sizeof(clean));
     logf(DebugCat::IS, !ok, "TX %s %s", ok ? "OK" : "ERR", clean);
 }
@@ -844,7 +844,7 @@ void DebugLog::recordIsRx(const char* rawPacket) {
     s_version++;
     portEXIT_CRITICAL(&s_mux);
 
-    char clean[100];
+    char clean[116];
     sanitizePacket(rawPacket, clean, sizeof(clean));
     logf(DebugCat::IS, false, "RX %s", clean);
 }
