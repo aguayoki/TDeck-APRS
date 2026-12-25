@@ -5,19 +5,46 @@ La hoja de ruta y próximos hitos están en [`docs/ROADMAP.md`](docs/ROADMAP.md)
 
 ## [Unreleased]
 
-### Planeado para `0.2.0-beta.1` (Núcleo RF y Energía)
-- **Radio:** CAD (`Listen-Before-Talk`) en `SX1262` antes de transmitir en LoRa `SF12`.
-- **Radio:** rumbo y velocidad (`ccc/sss`) en balizas TX para `BICICLETA` y `CONDUCIR`.
-- **Radio:** guard de vuelo para omitir `WIDE1-1` con `velocidad > 200 km/h` o `altitud > 9000 m`.
-- **Radio:** comentario cada *N* balizas y voltaje opcional en comentario/telemetría.
-- **Energía:** protección por voltaje bajo de batería Li-Po 1S (aviso crítico + *sleep* protector).
-- **Logs:** recorte de spam `WiFi try` cuando no hay red disponible.
+### Pendiente de validación en terreno antes de `v0.2.0` estable
+- **Radio:** muestra real de **Mic-E** en RX (`'`, `` ` ``, `0x1C`, `0x1D`) y **guard de vuelo** (`> 200 km/h` o `> 9000 m`).
+- **Energía:** prueba de descarga real sobre los umbrales `3450 mV` (Wi-Fi OFF) y `3300 mV` (*deep sleep*).
+- **Config:** verificación manual de sanitización en `SET_CALLSIGN` y `syncWithSd()` con espacios en `/config/tdeck.json`.
+- **Mensajería / UX:** pruebas de usabilidad del cambio dinámico de tipografía **`size 2` (`<= 25`) ↔ `size 1` (`> 25`)** en el input del chat *(posible regresión futura si el salto visual distrae al editar cerca del carácter `25`; alternativa: `size 1` fijo)*, y prueba end-to-end de **`APSPOT`** vía APRS-IS o iGate con TX habilitado.
 
-### Planeado para `0.2.0-beta.2` (Compatibilidad RX y Release Prep)
-- **Radio:** decodificación **Mic-E** en RX (`'` / `` ` ``).
-- **Mensajería:** preset rápido **`APRSThursday`** (`HOTG`) sobre `ANSRVR`.
-- **Config:** auditoría de saneamiento de indicativos y espacios en `ConfigManager.cpp`.
-- **Build:** automatizar `-DENABLE_AUTO_DEBUG_LOG=0` en `scripts/set_version.py` y workflows de release.
+---
+
+## [0.2.0-beta.1] - 2026-12-25
+
+Consolida las pasadas de núcleo RF/energía y compatibilidad RX/UX de mensajería previstas para `v0.2.0`.
+
+### Added
+- **Radio — CAD (`Listen-Before-Talk`):** verificación de canal ocupado en `SX1262` antes de transmitir en LoRa `SF12` (`4` intentos × `700–1200 ms`, *bypass* automático en SOS).
+- **Radio — Rumbo y velocidad (`ccc/sss`):** inclusión en balizas TX con GPS en vivo y movimiento (`>= 4 km/h`, fuera de `EST. FIJA`).
+- **Radio — Guard de vuelo:** omite `WIDE1-1`/`WIDE2-1` en RF si `velocidad > 200 km/h` o `altitud > 9000 m` *(pendiente validación en vuelo)*.
+- **Radio — Decodificación Mic-E en RX:** soporte para tramas `'`, `` ` ``, `0x1C` y `0x1D` (directas o desenvueltas de `}`), con rumbo/velocidad, altitud Base-91 `XXX}`, etiqueta `[EMERG]` y estados cortos si no hay comentario *(pendiente muestra real en terreno)*.
+- **Energía:** protección por batería Li-Po 1S baja en dos umbrales (`3450 mV` apaga Wi-Fi y `3300 mV` entra en *deep sleep*; *pendiente prueba de descarga*).
+- **Mensajería — Presets rápidos:** **`APRSThursday`** (`CQ HOTG de <activeCallsign> 73!` → `ANSRVR`, cursor al final) y **`APSPOT`** (`! POTA REF 146.520 FM APTEST` → `APSPOT`, cursor en índice `10` tras `REF` para editar rápido con `Backspace ×3`), junto al alta de `APSPOT` / `APSPOT-` en `isKnownMessagingBot()` y `normalizeConversationPeer()`. Modal **Nuevo Chat** ampliado a `9` filas (`y = 44 + i * 17`).
+- **Mensajería — Cursor editable, *word-wrap* y borradores por chat:**
+  - Cursor vertical (`|` cian en el input, amarillo en cabeceras de destinatario) navegable con **trackball izquierda/derecha** (debounce reducido a `75 ms` durante edición) y **toque directo** en la caja de escritura (`ty = 170..203`), permitiendo insertar o borrar en medio del texto y del indicativo.
+  - **Borradores por chat en RAM (`8` slots LRU, `88 B/slot` = `704 B`):** preservan texto y cursor al cambiar de conversación (normalizando prefijos de bots `WXBOT-`, `SMSGTE-`, `ANSRVR-`, `WHO-IS-`, `APSPOT-`), muestran `Borr:` en amarillo en la bandeja y se limpian al enviar o pulsar `BORRAR`.
+  - **Salto de línea por palabras (*word-wrap*):** en globos del chat (`46` car./línea, máx. `3` líneas) y en el input editable (`computeComposeSpans()`, `50` car./línea preservando espacios consecutivos, con *fallback* a corte duro si excediera `2` líneas).
+  - **Contador visual y bloqueo de límite (`65 car.`):** cápsula `%u/%u (quedan %u)` en cabecera (`TFT_LIGHTGREY` → `TFT_YELLOW` `<= 10` → `TFT_RED` + doble borde rojo en `0`) y aviso `"Limite: 65 car. (Enter=TX)"` con enfriamiento de `1500 ms` (se reinicia con `Backspace`/`Enter`/`Tab`/`ESC`).
+  - **Tipografía dinámica en el input del chat:** usa `size 2` (`12×16 px`) hasta `25` caracteres y pasa automáticamente a `size 1` (`6×8 px`) de `26` a `65` caracteres sin cambiar el alto de la caja (`30 px`). *(⚠️ **Nota UX / posible regresión futura:** transición determinista `25 ↔ 26` sin histéresis; validar comodidad en terreno con pruebas de usabilidad — ver `UIManager.h` y `ViewMessaging.cpp`).*
+- **Build / CI:** automatización de `-DENABLE_AUTO_DEBUG_LOG=0|1` en `scripts/set_version.py` (`ON` en `-dev`/`-beta`, `OFF` en estables/RC) y validación `defaults.h == tag` en `.github/workflows/release.yml`.
+
+### Changed
+- **Radio — Balizas TX:** cambio de DTI **`!`** → **`=`** para anunciar soporte de mensajería; comentario completo cada `3` balizas en RF y telemetría compacta de batería (`V/%`) o etiqueta `USB` en alimentación externa.
+- **Logs:** compresión del spam `WiFi try` (`2` barridos de `3` slots cada `12 s`, luego `25 s` y resumen cada `5 min` sin red); silencio en `DebugLog` de tramas APRS válidas sin posición (`>`, `<`, `T`, `?`, `#`, `*`); cooldown anti-ráfaga en espera de baliza (`30 s` / `15 s` en SOS, recordatorio cada `60 s` solo en SOS) y buffers ampliados en `DebugLog` (`140–180 B`).
+- **Docs:** actualizados `README.md` y `docs/ROADMAP.md` a `v0.2.0-beta.1` (corrección `AVENTURAK` → **`VENTURAK`**, redefinición de `v0.3.0` como **Modo Activador Agnóstico**, `v0.4.0` con catálogo `/refs/` opcional y `v0.5.0+` con `.gpx` / logs / `iGate RX` / Winlink).
+
+### Fixed
+- **Radio — Anti-eco `TCPIP`:** detecta tramas desenvueltas de `}` que provienen de `,TCPIP`/`,TCPXX` para no contaminar `s_rfHeard` (ni con bots conocidos directos) y omite el `ACK` RF redundante cuando el duplicado ya fue recibido con sesión APRS-IS activa (`RF ACK omit (eco TCPIP)`).
+- **Radio — Carrera Core 0/1:** re-verificación de `loraRxFlag` dentro de `_spiMutex` en `loopRadio()` para evitar falsas lecturas tras `TX_DONE`/`CAD_DONE`.
+- **Radio / Mensajería — Caracteres latinos:** plegado `foldLatinToAscii()` de UTF-8, ISO-8859-1 y Windows-1252 a ASCII imprimible (7 bits) en mensajes y comentarios de estación/`WX` (ej. `Zuñiga` → `Zuniga`, `Cámara` → `Camara`, `22°C` → `22C`, descartando emojis multibyte).
+- **Mensajería — Fuga a atajos en el límite:** `return` incondicional en `ActiveView::MESSAGING` para evitar que al llegar a `65` caracteres teclas como `c`, `z`, `h`, `t`, `w` o `1`–`5` cierren el chat, apaguen la pantalla o disparen acciones globales.
+- **MessageStore:** guard `gotSnap` en `rewriteHistoryToSd()` para no borrar `/msgs/history.tsv` si expira `_mutex`, y coincidencia simétrica de `WHO-IS-` en `peerMatches()`.
+- **ConfigManager:** `sanitizeCallsign()` y `trimInPlace()`, filtro `[A-Za-z0-9-]` en mayúsculas para `SET_CALLSIGN`, validación de rangos en enums (`op_mode`, `pos_mode`, `snd_al`) y `screenTimeoutSec` (`0..255`), condición `hasLat && hasLon` antes de omitir el fallback desde `manualGrid` y lectura con `sizeof(buf)` en `syncWithSd()`.
+- **UI:** normalización de `headingToCardinal()` con `std::isfinite()` y doble `fmodf()`.
 
 ---
 

@@ -724,6 +724,7 @@ void MessageStore::normalizeConversationPeer(const char* rawPeer, char* outPeer,
     else if (strncasecmp(outPeer, "SMSGTE-", 7) == 0) strcpy(outPeer, "SMSGTE");
     else if (strncasecmp(outPeer, "ANSRVR-", 7) == 0) strcpy(outPeer, "ANSRVR");
     else if (strncasecmp(outPeer, "WHO-IS-", 7) == 0) strcpy(outPeer, "WHO-IS");
+    else if (strncasecmp(outPeer, "APSPOT-", 7) == 0) strcpy(outPeer, "APSPOT");
 }
 
 size_t MessageStore::getConversationCount() {

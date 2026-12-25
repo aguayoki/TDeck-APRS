@@ -897,21 +897,24 @@ void UIManager::drawNewChatModal(TFT_eSprite& gfx) {
     gfx.setTextDatum(MC_DATUM);
     gfx.setTextSize(1);
     gfx.setTextColor(TFT_YELLOW, 0x18E3);
-    gfx.drawString("NUEVO CHAT / SELECCIONAR BOT", 160, 36);
+    gfx.drawString("NUEVO CHAT / SELECCIONAR BOT", 160, 35);
     gfx.setTextDatum(TL_DATUM);
 
     for (int i = 0; i < kNewChatItemCount; i++) {
-        int y = 44 + i * 19;
+        int y = 44 + i * 17;
         uint16_t bg = (i == _newChatBotIdx) ? 0x03E0 : 0x1082;
-        gfx.fillRoundRect(28, y, 264, 17, 4, bg);
+        gfx.fillRoundRect(28, y, 264, 15, 4, bg);
         gfx.setTextSize(1);
-        gfx.setCursor(36, y + 5);
+        gfx.setCursor(36, y + 4);
         if (i < kQuickBotCount) {
             gfx.setTextColor(TFT_WHITE, bg);
             gfx.print(kQuickBots[i]);
         } else if (i == kAprsThursdayPresetIdx) {
             gfx.setTextColor(TFT_CYAN, bg);
             gfx.print("* APRSThursday (HOTG -> ANSRVR)");
+        } else if (i == kApSpotPresetIdx) {
+            gfx.setTextColor(TFT_CYAN, bg);
+            gfx.print("* APSPOT (Spot *OTA / APTEST)");
         } else {
             gfx.setTextColor(TFT_YELLOW, bg);
             gfx.print("+ ESCRIBIR INDICATIVO LIBRE...");

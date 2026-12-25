@@ -2,8 +2,8 @@
 
 Hoja de ruta de desarrollo para **TDeck-APRS** en **LilyGO T-Deck Plus** (ESP32-S3, LoRa UHF 433 MHz, GPS, pantalla táctil, trackball, teclado QWERTY y MicroSD).
 
-* **Última pre-release publicada:** `v0.1.0-beta.6` *(publicada y en validación de estabilidad en terreno)*
-* **Siguiente hito:** `v0.2.0` *(en dos pasadas: `0.2.0-beta.1` y `0.2.0-beta.2`)*
+* **Última pre-release publicada:** `v0.2.0-beta.1` *(anterior: `v0.1.0-beta.6`)*
+* **Siguiente hito:** `v0.2.0` *(estable, tras validación en terreno)* → `v0.3.0` *(Modo Activador Agnóstico)*
 
 ---
 
@@ -19,49 +19,58 @@ Hoja de ruta de desarrollo para **TDeck-APRS** en **LilyGO T-Deck Plus** (ESP32-
 
 ---
 
-## `v0.2.0` *(Núcleo RF, Energía y Compatibilidad RX — Paridad `CA2RXU`)*
+## `v0.2.0-beta.1` *(Publicada — Núcleo RF, Energía, Mic-E y UX de Chat)*
 
-### `0.2.0-beta.1` *(1.ª pasada — Núcleo RF y Energía)*
+### Implementado en `v0.2.0-beta.1`
 
-* [ ] **CAD (Listen-Before-Talk)** en `SX1262` antes de transmitir en LoRa `SF12` para reducir colisiones half-duplex y errores `ERR -7`.
-* [ ] **Rumbo y velocidad (`ccc/sss`)** en balizas TX para los modos `BICICLETA` y `CONDUCIR`.
-* [ ] **Guard de vuelo:** omitir `WIDE1-1` si `velocidad > 200 km/h` o `altitud > 9000 m`.
-* [ ] **Comentario cada *N* balizas** (ahorro de tiempo de aire en `SF12`) y voltaje opcional en comentario/telemetría.
-* [ ] **Protección por voltaje bajo** de batería Li-Po 1S (aviso crítico + *sleep* protector).
-* [ ] **Recorte de spam `WiFi try`** en logs cuando no hay red disponible.
+* [x] **CAD (Listen-Before-Talk)** en `SX1262` ajustado para `SF12` (`4` intentos × `700–1200 ms`, *bypass* en SOS).
+* [x] **Rumbo y velocidad (`ccc/sss`)** en balizas TX con GPS en vivo (`>= 4 km/h`).
+* [x] **Guard de vuelo:** omite `WIDE1-1`/`WIDE2-1` si `velocidad > 200 km/h` o `altitud > 9000 m`.
+* [x] **Comentario cada `3` balizas RF** y telemetría compacta de batería (`V/%` o etiqueta `USB` en alimentación externa).
+* [x] **Protección por voltaje bajo** de batería Li-Po 1S en dos umbrales (`3450 mV` Wi-Fi OFF / `3300 mV` *deep sleep*).
+* [x] **Recorte de spam `WiFi try`**, fix de carrera Core 0/1 en `loopRadio()`, cooldown anti-ráfaga en balizas sin canal y buffers ampliados en `DebugLog` (`140–180 B`).
+* [x] **Decodificación Mic-E en RX** (`'`, `` ` ``, `0x1C`, `0x1D`, altitud `XXX}`, `[EMERG]` y estados cortos) y silencio de DTIs no posicionales (`>`, `<`, `T`, `?`, `#`, `*`).
+* [x] **Balizas TX con DTI `=`**, filtro **anti-eco `TCPIP`** (protege `s_rfHeard` y omite `ACK` RF redundante) y **plegado latino a ASCII** (`foldLatinToAscii()` para UTF-8 / ISO-8859-1 / Win-1252).
+* [x] **Presets rápidos `APRSThursday`** (`HOTG -> ANSRVR`) y **`APSPOT`** (`! POTA REF 146.520 FM APTEST`, cursor tras `REF`, alta en `isKnownMessagingBot()` y normalización `APSPOT-`).
+* [x] **Edición de chat y borradores:** cursor vertical navegable con **trackball (`75 ms`)** y **toque directo** en caja de texto (y en cabecera de destinatario), **word-wrap** en globos (`46` car.) e input (`50` car. vía `computeComposeSpans()`), **`8` borradores LRU en RAM** con marca `Borr:` en bandeja, contador visual y bloqueo seguro de `65 car.`, y **tipografía dinámica (`size 2` `<= 25` / `size 1` `> 25`)**.
+* [x] **Robustez en `MessageStore` y `ConfigManager`:** guard `gotSnap` en `rewriteHistoryToSd()`, coincidencia simétrica de `WHO-IS-`, `sanitizeCallsign()`/`trimInPlace()`, filtro `[A-Za-z0-9-]` en `SET_CALLSIGN`, validación de rangos y `sizeof(buf)` en `syncWithSd()`.
+* [x] **Release automatizado:** `-DENABLE_AUTO_DEBUG_LOG=0|1` en `scripts/set_version.py` y guard `defaults.h == tag` en `.github/workflows/release.yml`.
 
-### `0.2.0-beta.2` *(2.ª pasada — Compatibilidad RX y Preparación de Release)*
+### Validación pendiente antes de `v0.2.0` estable
 
-* [ ] **Decodificación Mic-E en RX** (`'` / `` ` ``) para visualizar handies y móviles comerciales en lista y mapa.
-* [ ] **Preset rápido `APRSThursday`** (`HOTG`) sobre `ANSRVR`.
-* [ ] Auditoría de saneamiento de indicativos y espacios en `ConfigManager.cpp`.
-* [ ] Automatizar `-DENABLE_AUTO_DEBUG_LOG=0` en `scripts/set_version.py` y workflows de release.
-
----
-
-## `v0.3.0` *(Modo Activador + `APSPOT` + Mejoras de UX)*
-
-* [ ] **Pantalla / Modo Activación (`ActiveView::ACTIVATOR`):** vista dedicada para terreno (estilo `EST. FIJA` / Shack), reutilizando reloj UTC/Local, Grid Maidenhead, altitud, contador/registro rápido de QSOs, frecuencia y batería sin alterar `OperatingMode`.
-* [ ] **Envío guiado de spots vía bot `APSPOT`:** plantilla rápida (referencia manual + historial reciente, frecuencia, modo, comentario y acción `QRT`/re-spot) usando mensajería APRS estándar con confirmación `ACK`.
-* [ ] Dar de alta **`APSPOT`** en `isKnownMessagingBot()` y en la lista de bots rápidos.
-* [ ] **Refinamiento visual** del indicador TX/ACK en la cápsula de transporte.
-* [ ] **Comentarios/estados rápidos** seleccionables y auto-retorno opcional desde menús estáticos tras `30 s`.
+* [ ] **Muestra real Mic-E RX** en terreno (handy/tracker comercial por RF o APRS-IS) y **guard de vuelo** (`> 200 km/h` o `> 9000 m`).
+* [ ] **Prueba de descarga real** sobre los umbrales de batería (`3450 mV` / `3300 mV`).
+* [ ] **Prueba manual de sanitización** en `SET_CALLSIGN` y `syncWithSd()` con espacios en `/config/tdeck.json`.
+* [ ] **Prueba end-to-end de `APSPOT`** (`usage`, `spots pota` o `APTEST`) vía APRS-IS / iGate con TX habilitado.
+* [ ] **Evaluación UX del input dinámico (`size 2` ↔ `size 1` en `25 ↔ 26` car.):** validar comodidad en mano y descartar que el salto visual sin histéresis distraiga al editar *(posible regresión futura a `size 1` fijo)*.
 
 ---
 
-## `v0.4.0` *(Catálogo Extensible de Referencias — `*OTA` y Programas Locales)*
+## `v0.3.0` *(Modo Activador Agnóstico + Mini-Log QSO + Mejoras de UX)*
 
-* [ ] **Esquema genérico offline en MicroSD (`/refs/`):** manifiesto ligero + archivos TSV compactos agnósticos del programa (`*OTA` y programas locales como **`AVENTURAK`**).
+* [ ] **Modo Activador agnóstico (`ActiveView::ACTIVATOR`):** vista dedicada para terreno compatible con `SOTA`, `POTA`, `WWFF`, `SIOTA`, **`VENTURAK`** y salidas libres sin depender de catálogos externos ni alterar `OperatingMode`.
+* [ ] **Perfil temporal en RAM:** programa/etiqueta, referencia o nombre de cumbre opcional, frecuencia primaria/secundaria, modo (`FM`, `SSB`, `CW`, `AM`, `DATA`, `FT8`, `FRS`/`PMR`), símbolo APRS temporal y **bloqueo de `CALL-SSID`** (evita que `autoSsidByMode` cambie el SSID registrado en `VENTURAK` u otros sistemas al pasar a `EST. FIJA`).
+* [ ] **Constructor de baliza (`CHECK-IN` / `QRT`):** arma `customComment` compacto (`<= 50 car.`) con programa, referencia/cumbre, frecuencia y modo, con disparo manual inmediato con `GPS_LIVE` (crítico para verificación automática por APRS-IS en `VENTURAK` vía `aprs.fi`/`aprs.to`, ya que `EST. FIJA` baliza cada `600 s`).
+* [ ] **Mini-Log QSO en MicroSD (`/logs/`):** captura rápida con teclado QWERTY (`indicativo/alias`, `RST`, `QRG`/modo, hora `UTC` automática y nota) exportada en **`.adi` (ADIF)** y **`.csv`** legible (respaldo directo para confirmaciones manuales, p. ej. ventana de `7 días` en `VENTURAK`).
+* [ ] **Formulario guiado `APSPOT`** *(sobre el bot/preset ya añadido en `v0.2.0-beta.1`)*: armado de spots `! <Actividad> <Ref> <Freq MHz> <Modo> [Comentario]` (`WWFF`, `SOTA`, `POTA`, `SIOTA`; opción `APTEST`), historial reciente de referencias y consultas `spots <actividad> [modo] [n]` (`POTA`, `SOTA`, `WWFF`).
+* [ ] **Refinamiento visual** del indicador TX/ACK en la cápsula de transporte y comentarios/estados rápidos seleccionables (con auto-retorno opcional desde menús estáticos tras `30 s`).
+
+---
+
+## `v0.4.0` *(Catálogo Extensible Opcional de Referencias — `/refs/`)*
+
+* [ ] **Esquema genérico offline en MicroSD (`/refs/`):** manifiesto ligero + archivos TSV compactos agnósticos del programa con **`ref` opcional** (`programa, nombre, lat, lon, alt_m, ref_opcional`) para programas `*OTA` y cumbres locales (como **`VENTURAK`**, que hoy no expone API, CSV público ni bot APRS de spots).
 * [ ] **Lectura streaming** desde MicroSD filtrando las *N* referencias más cercanas por Haversine (sin presionar RAM interna ni PSRAM).
-* [ ] **Importador/gestor en `tools/sd_preparer.html`** para normalizar planillas CSV/JSON al formato TSV de `/refs/`.
-* [ ] **Visualización en mapa táctico, `Target` directo** (rumbo y distancia al punto) y precarga automática hacia el formulario de `APSPOT`.
+* [ ] **Importador/gestor en `tools/sd_preparer.html`** para normalizar planillas CSV/JSON propias (con filtro por país/región o radio GPS) al formato TSV de `/refs/`.
+* [ ] **Visualización en mapa táctico, `Target` directo** (rumbo y distancia al punto) y precarga automática hacia el perfil del Modo Activador / formulario `APSPOT`.
 
 ---
 
 ## Evolución Posterior (`v0.5.0+` / `v1.x`)
 
-* **Operación fija y rutas (`v0.5.0`):**
-  * [ ] **Registro de rutas `.gpx`** en PSRAM con exportación a `/routes/` y visualización en el Estudio Web.
+* **Operación fija, rutas y logs (`v0.5.0`):**
+  * [ ] **Registro de rutas `.gpx`** en PSRAM con exportación estándar a `/routes/` (compatible con expediciones *multi-día* en **`VENTURAK`**) y visualización en el Estudio Web.
+  * [ ] Descarga y visualización de sesiones **`.adi` / `.csv`** de `/logs/` desde `tools/sd_preparer.html`.
   * [ ] Modo **`iGate RX`** opcional (solo en `EST. FIJA` con Wi-Fi activo).
   * [ ] Modo **`Digipeater` fill-in (`WIDE1-1`)** con buffer de deduplicación RX (`25–30 s`).
 * **Mensajería avanzada:**
@@ -78,5 +87,5 @@ No se contemplan funciones exclusivas de otras placas o incompatibles con el T-D
 * **Bluetooth Classic (`SPP`)** *(no soportado en hardware por ESP32-S3)*.
 * **BLE KISS/TNC y NMEA por BLE** *(alto consumo de RAM interna crítica y batería; innecesario con pantalla y teclado propios)*.
 * **Sensores externos I2C (`BME280`/`BMP280`/`BME680`) y `WX TX`** *(equipo cerrado con bus I2C compartido entre teclado y táctil)*.
-* **Banda `2m` (`144–148 MHz`) / `915 MHz`** y periféricos externos (ventilador, PA 1 W, PTT, linterna/LEDs).
+* **Banda `2m` (`144–148 MHz`) / `915 MHz`**, **Meshtastic/MQTT** *(fuera del stack APRS)* y periféricos externos (ventilador, PA 1 W, PTT, linterna/LEDs).
 * **Reparticionado de Flash** y **Portal Wi-Fi SoftAP temporal**.

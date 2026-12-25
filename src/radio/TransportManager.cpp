@@ -358,7 +358,7 @@ static void extractRootCall(const char* in, char* out, size_t outLen) {
 static bool isKnownMessagingBot(const char* call) {
     if (!call || call[0] == '\0') return false;
     static const char* const kExactBots[] = {
-        "CA2RXU-15", "CA3EAP-12", "SMSGTE", "WXBOT", "WHO-IS", "ANSRVR"
+        "CA2RXU-15", "CA3EAP-12", "SMSGTE", "WXBOT", "WHO-IS", "ANSRVR", "APSPOT"
     };
     for (size_t i = 0; i < sizeof(kExactBots) / sizeof(kExactBots[0]); i++) {
         if (strcasecmp(call, kExactBots[i]) == 0) return true;
@@ -367,6 +367,7 @@ static bool isKnownMessagingBot(const char* call) {
     if (strncasecmp(call, "SMSGTE-", 7) == 0) return true;
     if (strncasecmp(call, "ANSRVR-", 7) == 0) return true;
     if (strncasecmp(call, "WHO-IS-", 7) == 0) return true;
+    if (strncasecmp(call, "APSPOT-", 7) == 0) return true;
     return false;
 }
 

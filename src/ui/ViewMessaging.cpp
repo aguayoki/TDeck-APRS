@@ -1,21 +1,239 @@
 #include "UIManager.h"
 
+static int wrapBubbleLines(const String& text, int maxChars, String outLines[], int maxLines) {
+    int textLen = (int)text.length();
+    if (textLen <= 0) {
+        outLines[0] = "";
+        return 1;
+    }
+    int count = 0;
+    int pos = 0;
+    while (pos < textLen && count < maxLines) {
+        if (textLen - pos <= maxChars) {
+            outLines[count++] = text.substring((unsigned int)pos, (unsigned int)textLen);
+            break;
+        }
+        int split = -1;
+        int limit = pos + maxChars;
+        for (int i = limit; i >= pos; i--) {
+            if (text.charAt((unsigned int)i) == ' ') {
+                split = i;
+                break;
+            }
+        }
+        if (split > pos) {
+            outLines[count++] = text.substring((unsigned int)pos, (unsigned int)split);
+            pos = split + 1;
+            while (pos < textLen && text.charAt((unsigned int)pos) == ' ') {
+                pos++;
+            }
+        } else {
+            outLines[count++] = text.substring((unsigned int)pos, (unsigned int)limit);
+            pos = limit;
+        }
+    }
+    return count;
+}
+
+static void normalizeDraftPeer(const char* rawPeer, char* outPeer, size_t len) {
+    if (!outPeer || len == 0) return;
+    if (!rawPeer) {
+        outPeer[0] = '\0';
+        return;
+    }
+    size_t i = 0;
+    while (rawPeer[i] != '\0' && isspace((unsigned char)rawPeer[i])) i++;
+    size_t j = 0;
+    while (rawPeer[i] != '\0' && j + 1 < len) {
+        outPeer[j++] = (char)toupper((unsigned char)rawPeer[i++]);
+    }
+    while (j > 0 && isspace((unsigned char)outPeer[j - 1])) j--;
+    outPeer[j] = '\0';
+
+    if (strncasecmp(outPeer, "WXBOT-", 6) == 0) strcpy(outPeer, "WXBOT");
+    else if (strncasecmp(outPeer, "SMSGTE-", 7) == 0) strcpy(outPeer, "SMSGTE");
+    else if (strncasecmp(outPeer, "ANSRVR-", 7) == 0) strcpy(outPeer, "ANSRVR");
+    else if (strncasecmp(outPeer, "WHO-IS-", 7) == 0) strcpy(outPeer, "WHO-IS");
+    else if (strncasecmp(outPeer, "APSPOT-", 7) == 0) strcpy(outPeer, "APSPOT");
+}
+
+int UIManager::computeComposeSpans(const String& text, size_t maxChars,
+                                   size_t outStart[2], size_t outEnd[2]) {
+    size_t n = text.length();
+    if (maxChars == 0 || n <= maxChars) {
+        outStart[0] = 0;
+        outEnd[0] = n;
+        return 1;
+    }
+
+    // Busca ultimo espacio en [1, maxChars] sin descartar espacios adicionales en el salto
+    int split = -1;
+    for (int i = (int)maxChars; i >= 1; i--) {
+        if (text.charAt((unsigned int)i) == ' ') {
+            split = i;
+            break;
+        }
+    }
+
+    if (split > 0) {
+        size_t pos1 = (size_t)split + 1U;
+        if (n - pos1 <= maxChars) {
+            outStart[0] = 0;
+            outEnd[0] = (size_t)split;
+            outStart[1] = pos1;
+            outEnd[1] = n;
+            return 2;
+        }
+    }
+
+    // Si no hay espacio util o el salto exigiria >2 lineas, cae a corte duro para no ocultar texto
+    outStart[0] = 0;
+    outEnd[0] = maxChars;
+    outStart[1] = maxChars;
+    outEnd[1] = n;
+    return 2;
+}
+
+void UIManager::saveCurrentDraft() {
+    char normPeer[12];
+    normalizeDraftPeer(_chatPeer, normPeer, sizeof(normPeer));
+    if (normPeer[0] == '\0') return;
+
+    int matchIdx = -1;
+    int freeIdx = -1;
+    int oldestIdx = 0;
+    uint32_t oldestAge = 0;
+
+    for (size_t i = 0; i < kMaxChatDrafts; i++) {
+        if (_drafts[i].active && strcasecmp(_drafts[i].peer, normPeer) == 0) {
+            matchIdx = (int)i;
+            break;
+        }
+        if (!_drafts[i].active && freeIdx < 0) {
+            freeIdx = (int)i;
+        } else if (_drafts[i].active) {
+            uint32_t age = (uint32_t)(_draftSeq - _drafts[i].lastUsedSeq);
+            if (age >= oldestAge) {
+                oldestAge = age;
+                oldestIdx = (int)i;
+            }
+        }
+    }
+
+    if (_composeText.length() == 0) {
+        if (matchIdx >= 0) {
+            _drafts[matchIdx].active = false;
+            _drafts[matchIdx].text[0] = '\0';
+            _drafts[matchIdx].cursor = 0;
+        }
+        return;
+    }
+
+    int slot = (matchIdx >= 0) ? matchIdx : ((freeIdx >= 0) ? freeIdx : oldestIdx);
+    ChatDraft& d = _drafts[slot];
+    strncpy(d.peer, normPeer, sizeof(d.peer) - 1);
+    d.peer[sizeof(d.peer) - 1] = '\0';
+    strncpy(d.text, _composeText.c_str(), sizeof(d.text) - 1);
+    d.text[sizeof(d.text) - 1] = '\0';
+    size_t savedLen = strlen(d.text);
+    d.cursor = (uint8_t)((_composeCursor <= savedLen) ? _composeCursor : savedLen);
+    d.lastUsedSeq = ++_draftSeq;
+    d.active = true;
+}
+
+void UIManager::loadDraftForPeer(const char* peer) {
+    char normPeer[12];
+    normalizeDraftPeer(peer, normPeer, sizeof(normPeer));
+
+    for (size_t i = 0; i < kMaxChatDrafts; i++) {
+        if (_drafts[i].active && strcasecmp(_drafts[i].peer, normPeer) == 0) {
+            _composeText = String(_drafts[i].text);
+            size_t len = _composeText.length();
+            _composeCursor = (_drafts[i].cursor <= len) ? (size_t)_drafts[i].cursor : len;
+            _drafts[i].lastUsedSeq = ++_draftSeq;
+            return;
+        }
+    }
+    _composeText = "";
+    _composeCursor = 0;
+}
+
+void UIManager::clearDraftForPeer(const char* peer) {
+    char normPeer[12];
+    normalizeDraftPeer(peer, normPeer, sizeof(normPeer));
+    if (normPeer[0] == '\0') return;
+
+    for (size_t i = 0; i < kMaxChatDrafts; i++) {
+        if (_drafts[i].active && strcasecmp(_drafts[i].peer, normPeer) == 0) {
+            _drafts[i].active = false;
+            _drafts[i].text[0] = '\0';
+            _drafts[i].cursor = 0;
+        }
+    }
+
+    char curNorm[12];
+    normalizeDraftPeer(_chatPeer, curNorm, sizeof(curNorm));
+    if (strcasecmp(curNorm, normPeer) == 0) {
+        _composeText = "";
+        _composeCursor = 0;
+    }
+}
+
+bool UIManager::getDraftPreview(const char* peer, char* outText, size_t outLen) const {
+    if (!outText || outLen == 0) return false;
+    outText[0] = '\0';
+
+    char normPeer[12];
+    normalizeDraftPeer(peer, normPeer, sizeof(normPeer));
+    if (normPeer[0] == '\0') return false;
+
+    for (size_t i = 0; i < kMaxChatDrafts; i++) {
+        if (_drafts[i].active && strcasecmp(_drafts[i].peer, normPeer) == 0 && _drafts[i].text[0] != '\0') {
+            strncpy(outText, _drafts[i].text, outLen - 1);
+            outText[outLen - 1] = '\0';
+            return true;
+        }
+    }
+    return false;
+}
+
 void UIManager::openChatInbox() {
     _stationActionModal = false;
     _sosConfirmModal = false;
     _wifiScanModal = false;
     _editingSetting = false;
     _editingPeer = false;
+    _peerCursor = 0;
     _newChatModal = false;
+    saveCurrentDraft();
     _inboxRow = 0;
     _currentView = ActiveView::CHAT_INBOX;
     _needsFullRedraw = true;
 }
 
 void UIManager::selectChatPeer(const char* peer) {
-    strncpy(_chatPeer, peer, sizeof(_chatPeer) - 1);
-    _chatPeer[sizeof(_chatPeer) - 1] = '\0';
+    if (!peer) return;
+    char oldNorm[12];
+    char newNorm[12];
+    normalizeDraftPeer(_chatPeer, oldNorm, sizeof(oldNorm));
+    normalizeDraftPeer(peer, newNorm, sizeof(newNorm));
+    bool switchingPeer = (strcasecmp(oldNorm, newNorm) != 0);
+
+    if (switchingPeer) {
+        saveCurrentDraft();
+    }
+    if (peer != _chatPeer) {
+        strncpy(_chatPeer, peer, sizeof(_chatPeer) - 1);
+        _chatPeer[sizeof(_chatPeer) - 1] = '\0';
+    }
+    if (switchingPeer) {
+        loadDraftForPeer(_chatPeer);
+    } else if (_composeCursor > _composeText.length()) {
+        _composeCursor = _composeText.length();
+    }
+
     _editingPeer = false;
+    _peerCursor = 0;
     _newChatModal = false;
     _chatScrollOffset = 0;
 
@@ -36,7 +254,7 @@ void UIManager::sendCurrentMessage() {
         if (_audio) _audio->play(TonePattern::TX_CLICK);
         showToast("Mensaje enviado");
     }
-    _composeText = "";
+    clearDraftForPeer(_chatPeer);
     _chatScrollOffset = 0;
     _needsFullRedraw = true;
 }
@@ -44,6 +262,7 @@ void UIManager::sendCurrentMessage() {
 void UIManager::startEditingPeer() {
     _editingPeer = true;
     _peerEditBuf = String(_chatPeer);
+    _peerCursor = _peerEditBuf.length();
     _needsFullRedraw = true;
 }
 
@@ -55,6 +274,7 @@ void UIManager::commitEditingPeer() {
         _currentView = ActiveView::MESSAGING;
     }
     _editingPeer = false;
+    _peerCursor = 0;
     _needsFullRedraw = true;
 }
 
@@ -65,9 +285,15 @@ void UIManager::drawChatInboxView(TFT_eSprite& gfx) {
 
     size_t convCount = _store->getConversationCount();
     if (_editingPeer) {
+        size_t pCur = (_peerCursor <= _peerEditBuf.length()) ? _peerCursor : _peerEditBuf.length();
+        const int prefixX = 6;
+        const int bufX = prefixX + 17 * 6; // "NUEVO CHAT PARA: " = 17 car.
         gfx.setTextColor(TFT_WHITE, hdrBg);
-        gfx.setCursor(6, 30);
-        gfx.printf("NUEVO CHAT PARA: %s_  (Enter = Abrir)", _peerEditBuf.c_str());
+        gfx.setCursor(prefixX, 30);
+        gfx.print("NUEVO CHAT PARA: ");
+        gfx.print(_peerEditBuf);
+        gfx.print("  (Enter = Abrir)");
+        gfx.drawFastVLine(bufX + (int)pCur * 6 - 1, 29, 10, TFT_YELLOW);
     } else {
         gfx.setTextColor(TFT_YELLOW, hdrBg);
         gfx.setCursor(6, 30);
@@ -112,9 +338,16 @@ void UIManager::drawChatInboxView(TFT_eSprite& gfx) {
             }
 
             gfx.setTextSize(1);
-            gfx.setTextColor(TFT_LIGHTGREY, bg);
-            gfx.setCursor(8, y + 19);
-            gfx.printf("%.49s", preview);
+            char draftBuf[kMaxChatMsgLen + 1];
+            if (getDraftPreview(peer, draftBuf, sizeof(draftBuf))) {
+                gfx.setTextColor(TFT_YELLOW, bg);
+                gfx.setCursor(8, y + 19);
+                gfx.printf("Borr: %.43s", draftBuf);
+            } else {
+                gfx.setTextColor(TFT_LIGHTGREY, bg);
+                gfx.setCursor(8, y + 19);
+                gfx.printf("%.49s", preview);
+            }
         }
     }
 
@@ -134,9 +367,15 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
     size_t rem = (curLen < kMaxChatMsgLen) ? (kMaxChatMsgLen - curLen) : 0;
 
     if (_editingPeer) {
+        size_t pCur = (_peerCursor <= _peerEditBuf.length()) ? _peerCursor : _peerEditBuf.length();
+        const int prefixX = 6;
+        const int bufX = prefixX + 14 * 6; // "DESTINATARIO: " = 14 car.
         gfx.setTextColor(TFT_WHITE, hdrBg);
-        gfx.setCursor(6, 31);
-        gfx.printf("DESTINATARIO: %s_  (Enter = OK)", _peerEditBuf.c_str());
+        gfx.setCursor(prefixX, 31);
+        gfx.print("DESTINATARIO: ");
+        gfx.print(_peerEditBuf);
+        gfx.print("  (Enter = OK)");
+        gfx.drawFastVLine(bufX + (int)pCur * 6 - 1, 30, 10, TFT_YELLOW);
     } else {
         gfx.setTextColor(TFT_YELLOW, hdrBg);
         gfx.setCursor(6, 31);
@@ -170,9 +409,8 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
         if (!_store->getPeerMessage(_chatPeer, idx, m)) continue;
 
         String fullText = String(m.text);
-        int textLen = fullText.length();
-        int numLines = max(1, (textLen + kCharsPerLine - 1) / kCharsPerLine);
-        if (numLines > 3) numLines = 3;
+        String wrappedLines[3];
+        int numLines = wrapBubbleLines(fullText, kCharsPerLine, wrappedLines, 3);
 
         int boxH = 14 + numLines * 10;
         int boxY = yBottom - boxH;
@@ -201,10 +439,8 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
 
         gfx.setTextColor(TFT_WHITE, bgCol);
         for (int ln = 0; ln < numLines; ln++) {
-            int sStart = ln * kCharsPerLine;
-            String chunk = fullText.substring(sStart, min(textLen, sStart + kCharsPerLine));
             gfx.setCursor(boxX + 6, boxY + 13 + ln * 10);
-            gfx.print(chunk);
+            gfx.print(wrappedLines[ln]);
         }
 
         yBottom = boxY - 4;
@@ -225,15 +461,53 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
     if (!_editingPeer && rem == 0) {
         gfx.drawRect(5, 173, 310, 28, TFT_RED);
     }
-    gfx.setTextSize(2);
     gfx.setTextColor(_editingPeer ? TFT_DARKGREY : TFT_WHITE, TFT_BLACK);
-    gfx.setCursor(8, 179);
     if (_editingPeer) {
+        gfx.setTextSize(1);
+        gfx.setCursor(8, 183);
         gfx.print("Escribe indicativo arriba");
     } else {
-        String disp = _composeText;
-        if (disp.length() > 23) disp = disp.substring(disp.length() - 23);
-        gfx.print(disp + "_");
+        const size_t cCur = (_composeCursor <= curLen) ? _composeCursor : curLen;
+        // NOTA UX: cambio determinista size 2 (<=25) / size 1 (>25) sin histeresis;
+        // validar en pruebas de usabilidad (posible regresion futura).
+        if (curLen <= kComposeSize2MaxChars) {
+            gfx.setTextSize(2);
+            if (curLen > 0) {
+                gfx.setCursor(8, 179);
+                gfx.print(_composeText);
+            }
+            int curX = 8 + (int)cCur * 12 - 1;
+            gfx.drawFastVLine(curX, 178, 17, TFT_CYAN);
+        } else {
+            gfx.setTextSize(1);
+            size_t outStart[2], outEnd[2];
+            int lineCount = computeComposeSpans(_composeText, kComposeCharsPerLine, outStart, outEnd);
+            if (outEnd[0] > outStart[0]) {
+                gfx.setCursor(8, 176);
+                gfx.print(_composeText.substring((unsigned int)outStart[0], (unsigned int)outEnd[0]));
+            }
+            if (lineCount == 2 && outEnd[1] > outStart[1]) {
+                gfx.setCursor(8, 188);
+                gfx.print(_composeText.substring((unsigned int)outStart[1], (unsigned int)outEnd[1]));
+            }
+
+            size_t curRow = 0;
+            size_t curCol = cCur;
+            if (lineCount == 2) {
+                bool isSpaceBreak = (outStart[1] > outEnd[0]);
+                if (isSpaceBreak ? (cCur <= outEnd[0]) : (cCur < outEnd[0])) {
+                    curRow = 0;
+                    curCol = cCur - outStart[0];
+                } else {
+                    curRow = 1;
+                    curCol = (cCur >= outStart[1]) ? (cCur - outStart[1]) : 0;
+                }
+            }
+            if (curCol > kComposeCharsPerLine) curCol = kComposeCharsPerLine;
+            int curX = 8 + (int)curCol * 6 - 1;
+            int curY = (curRow == 0) ? 175 : 187;
+            gfx.drawFastVLine(curX, curY, 10, TFT_CYAN);
+        }
     }
 
     drawBottomButtons(gfx, "DEST.", "ENVIAR", "ATRAS", 0x03E0);

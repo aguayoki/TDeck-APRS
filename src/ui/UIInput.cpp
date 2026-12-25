@@ -224,19 +224,26 @@ void UIManager::handleCharInput(char c) {
     }
 
     if (!_debugViewActive && (_currentView == ActiveView::MESSAGING || _currentView == ActiveView::CHAT_INBOX) && _editingPeer) {
+        if (_peerCursor > _peerEditBuf.length()) _peerCursor = _peerEditBuf.length();
         if (c == 0x1B) {
             _editingPeer = false;
+            _peerCursor = 0;
             _needsFullRedraw = true;
         } else if (c == '\r' || c == '\n' || c == '\t') {
             commitEditingPeer();
         } else if (c == '\b' || c == 0x7F) {
-            if (_peerEditBuf.length() > 0) {
-                _peerEditBuf.remove(_peerEditBuf.length() - 1);
+            if (_peerCursor > 0) {
+                _peerEditBuf.remove((unsigned int)(_peerCursor - 1), 1);
+                _peerCursor--;
                 _needsFullRedraw = true;
             }
         } else if (((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                     (c >= '0' && c <= '9') || c == '-') && _peerEditBuf.length() < 9) {
-            _peerEditBuf += (char)toupper(c);
+            char ins[2] = { (char)toupper((unsigned char)c), '\0' };
+            _peerEditBuf = _peerEditBuf.substring(0, (unsigned int)_peerCursor) +
+                           ins +
+                           _peerEditBuf.substring((unsigned int)_peerCursor);
+            _peerCursor++;
             _needsFullRedraw = true;
         }
         return;
@@ -302,13 +309,16 @@ void UIManager::handleCharInput(char c) {
             return;
         } else if (c == '\b' || c == 0x7F) {
             lastLimitToastMs = 0;
-            if (_composeText.length() > 0) {
-                _composeText.remove(_composeText.length() - 1);
+            if (_composeCursor > _composeText.length()) _composeCursor = _composeText.length();
+            if (_composeCursor > 0) {
+                _composeText.remove((unsigned int)(_composeCursor - 1), 1);
+                _composeCursor--;
                 _needsFullRedraw = true;
             }
             return;
         } else if (c >= 32 && c <= 126) {
             size_t curLen = _composeText.length();
+            if (_composeCursor > curLen) _composeCursor = curLen;
             if (curLen == 0 && c >= '1' && c <= '5') {
                 if (c == '1') _currentView = ActiveView::MAIN_TRACKER;
                 else if (c == '2') _currentView = ActiveView::STATION_LIST;
@@ -319,7 +329,11 @@ void UIManager::handleCharInput(char c) {
                 return;
             }
             if (curLen < kMaxChatMsgLen) {
-                _composeText += c;
+                char ins[2] = { c, '\0' };
+                _composeText = _composeText.substring(0, (unsigned int)_composeCursor) +
+                               ins +
+                               _composeText.substring((unsigned int)_composeCursor);
+                _composeCursor++;
                 _needsFullRedraw = true;
             } else {
                 uint32_t now = millis();
@@ -533,9 +547,15 @@ void UIManager::pollTrackball() {
         return;
     }
 
+    bool editingTextCursor = !_debugViewActive && !_sosConfirmModal && !_stationActionModal &&
+                             !_wifiScanModal && !_newChatModal &&
+                             (((_currentView == ActiveView::MESSAGING || _currentView == ActiveView::CHAT_INBOX) && _editingPeer) ||
+                              (_currentView == ActiveView::MESSAGING && !_editingPeer));
+    uint32_t horizGapMs = editingTextCursor ? 75UL : 130UL;
+
     if (left != _prevTbLeft) {
         _prevTbLeft = left;
-        if (now - lastMoveMs > 130) {
+        if (now - lastMoveMs > horizGapMs) {
             lastMoveMs = now;
             registerActivity();
             if (_debugViewActive) {
@@ -563,6 +583,21 @@ void UIManager::pollTrackball() {
                     case ActiveView::STATION_LIST:
                         cycleStationFilter(-1);
                         break;
+                    case ActiveView::CHAT_INBOX:
+                        if (_editingPeer) {
+                            if (_peerCursor > _peerEditBuf.length()) _peerCursor = _peerEditBuf.length();
+                            if (_peerCursor > 0) _peerCursor--;
+                        }
+                        break;
+                    case ActiveView::MESSAGING:
+                        if (_editingPeer) {
+                            if (_peerCursor > _peerEditBuf.length()) _peerCursor = _peerEditBuf.length();
+                            if (_peerCursor > 0) _peerCursor--;
+                        } else {
+                            if (_composeCursor > _composeText.length()) _composeCursor = _composeText.length();
+                            if (_composeCursor > 0) _composeCursor--;
+                        }
+                        break;
                     case ActiveView::TACTICAL_MAP:
                         _mapPanX -= 64;
                         _selectedMapCallsign[0] = '\0';
@@ -579,7 +614,7 @@ void UIManager::pollTrackball() {
 
     if (right != _prevTbRight) {
         _prevTbRight = right;
-        if (now - lastMoveMs > 130) {
+        if (now - lastMoveMs > horizGapMs) {
             lastMoveMs = now;
             registerActivity();
             if (_debugViewActive) {
@@ -606,6 +641,18 @@ void UIManager::pollTrackball() {
                         break;
                     case ActiveView::STATION_LIST:
                         cycleStationFilter(1);
+                        break;
+                    case ActiveView::CHAT_INBOX:
+                        if (_editingPeer) {
+                            if (_peerCursor < _peerEditBuf.length()) _peerCursor++;
+                        }
+                        break;
+                    case ActiveView::MESSAGING:
+                        if (_editingPeer) {
+                            if (_peerCursor < _peerEditBuf.length()) _peerCursor++;
+                        } else {
+                            if (_composeCursor < _composeText.length()) _composeCursor++;
+                        }
                         break;
                     case ActiveView::TACTICAL_MAP:
                         _mapPanX += 64;
@@ -763,8 +810,15 @@ void UIManager::pollTrackball() {
                     _composeText = "CQ HOTG de ";
                     _composeText += _state->activeCallsign;
                     _composeText += " 73!";
+                    _composeCursor = _composeText.length();
                     _currentView = ActiveView::MESSAGING;
                     showToast("Preset HOTG listo (Enter=TX)");
+                } else if (_newChatBotIdx == kApSpotPresetIdx) {
+                    selectChatPeer("APSPOT");
+                    _composeText = "! POTA REF 146.520 FM APTEST";
+                    _composeCursor = 10; // Justo tras "REF" para editar con Backspace x3
+                    _currentView = ActiveView::MESSAGING;
+                    showToast("APSPOT listo (APTEST=no publica)");
                 } else {
                     startEditingPeer();
                 }
@@ -1023,8 +1077,8 @@ void UIManager::pollTouch() {
                         }
                         _needsFullRedraw = true;
                     } else if (_newChatModal) {
-                        if (ty >= 44 && ty < 44 + kNewChatItemCount * 19 && tx >= 24 && tx <= 296) {
-                            int r = (ty - 44) / 19;
+                        if (ty >= 44 && ty < 44 + kNewChatItemCount * 17 && tx >= 24 && tx <= 296) {
+                            int r = (ty - 44) / 17;
                             if (r >= 0 && r < kQuickBotCount) {
                                 _newChatModal = false;
                                 selectChatPeer(kQuickBots[r]);
@@ -1035,8 +1089,16 @@ void UIManager::pollTouch() {
                                 _composeText = "CQ HOTG de ";
                                 _composeText += _state->activeCallsign;
                                 _composeText += " 73!";
+                                _composeCursor = _composeText.length();
                                 _currentView = ActiveView::MESSAGING;
                                 showToast("Preset HOTG listo (Enter=TX)");
+                            } else if (r == kApSpotPresetIdx) {
+                                _newChatModal = false;
+                                selectChatPeer("APSPOT");
+                                _composeText = "! POTA REF 146.520 FM APTEST";
+                                _composeCursor = 10; // Justo tras "REF" para editar con Backspace x3
+                                _currentView = ActiveView::MESSAGING;
+                                showToast("APSPOT listo (APTEST=no publica)");
                             } else if (r == kNewChatCustomIdx) {
                                 _newChatModal = false;
                                 startEditingPeer();
@@ -1106,6 +1168,7 @@ void UIManager::pollTouch() {
                                 uint16_t unread = 0;
                                 if (_store->getConversationSummary(_inboxRow, peer, sizeof(peer), prev, sizeof(prev), unread)) {
                                     uint16_t cleared = _store->deleteConversation(peer);
+                                    clearDraftForPeer(peer);
                                     if (_state->unreadMessages >= cleared) _state->unreadMessages -= cleared;
                                     else _state->unreadMessages = 0;
                                     if (_inboxRow > 0) _inboxRow--;
@@ -1128,10 +1191,10 @@ void UIManager::pollTouch() {
                             } else if (_currentView == ActiveView::MAIN_TRACKER) {
                                 _currentView = ActiveView::MENU_SCREEN;
                             } else if (_currentView == ActiveView::MESSAGING) {
-                                if (_editingPeer) _editingPeer = false;
+                                if (_editingPeer) { _editingPeer = false; _peerCursor = 0; }
                                 else openChatInbox();
                             } else if (_currentView == ActiveView::CHAT_INBOX) {
-                                if (_editingPeer) _editingPeer = false;
+                                if (_editingPeer) { _editingPeer = false; _peerCursor = 0; }
                                 else _currentView = ActiveView::MENU_SCREEN;
                             } else if (_currentView == ActiveView::SETTINGS) {
                                 if (_editingSetting) _editingSetting = false;
@@ -1209,6 +1272,24 @@ void UIManager::pollTouch() {
                     } else if (_currentView == ActiveView::MESSAGING && ty >= 24 && ty <= 45) {
                         if (_editingPeer) commitEditingPeer();
                         else startEditingPeer();
+                        _needsFullRedraw = true;
+                    } else if (_currentView == ActiveView::MESSAGING && !_editingPeer &&
+                               ty >= 170 && ty <= 203) {
+                        size_t curLen = _composeText.length();
+                        int dx = (tx > 8) ? (tx - 8) : 0;
+                        if (curLen <= kComposeSize2MaxChars) {
+                            size_t col = (size_t)((dx + 6) / 12);
+                            if (col > curLen) col = curLen;
+                            _composeCursor = col;
+                        } else {
+                            size_t outStart[2], outEnd[2];
+                            int lines = computeComposeSpans(_composeText, kComposeCharsPerLine, outStart, outEnd);
+                            size_t row = (lines == 2 && ty >= 186) ? 1U : 0U;
+                            size_t col = (size_t)((dx + 3) / 6);
+                            size_t spanLen = outEnd[row] - outStart[row];
+                            if (col > spanLen) col = spanLen;
+                            _composeCursor = outStart[row] + col;
+                        }
                         _needsFullRedraw = true;
                     } else if (_currentView == ActiveView::TACTICAL_MAP && ty >= 24 && ty <= 203) {
                         if (tx >= 4 && tx <= 94 && ty >= 26 && ty <= 46) {

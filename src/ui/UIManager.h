@@ -82,9 +82,15 @@ public:
     static const char* const kQuickBots[6];
     static constexpr int kQuickBotCount = 6;
     static constexpr int kAprsThursdayPresetIdx = 6;
-    static constexpr int kNewChatCustomIdx = 7;
-    static constexpr int kNewChatItemCount = 8;
+    static constexpr int kApSpotPresetIdx = 7;
+    static constexpr int kNewChatCustomIdx = 8;
+    static constexpr int kNewChatItemCount = 9;
     static constexpr size_t kMaxChatMsgLen = 65;
+    // NOTA UX: cambio dinamico size 2 (<=25) <-> size 1 (>25) en input de chat;
+    // validar en pruebas de usabilidad (posible regresion futura si el salto distrae).
+    static constexpr size_t kComposeSize2MaxChars = 25;
+    static constexpr size_t kComposeCharsPerLine = 50;
+    static constexpr size_t kMaxChatDrafts = 8;
 
     bool begin(SemaphoreHandle_t spiMutex, SystemState* state,
                MessageStore* store, TransportManager* transport,
@@ -160,9 +166,21 @@ private:
     int _newChatBotIdx = 0;
     char _chatPeer[12] = "SMSGTE";
     String _peerEditBuf = "";
+    size_t _peerCursor = 0;
     bool _editingPeer = false;
     int _chatScrollOffset = 0;
     String _composeText = "";
+    size_t _composeCursor = 0;
+
+    struct ChatDraft {
+        char peer[12];
+        char text[kMaxChatMsgLen + 1];
+        uint8_t cursor;
+        uint32_t lastUsedSeq;
+        bool active;
+    };
+    ChatDraft _drafts[kMaxChatDrafts] = {};
+    uint32_t _draftSeq = 0;
 
     int _settingsRow = 0;
     bool _editingSetting = false;
@@ -200,6 +218,12 @@ private:
     void saveDebugLogToSd();
     void selectChatPeer(const char* peer);
     void sendCurrentMessage();
+    void saveCurrentDraft();
+    void loadDraftForPeer(const char* peer);
+    void clearDraftForPeer(const char* peer);
+    bool getDraftPreview(const char* peer, char* outText, size_t outLen) const;
+    static int computeComposeSpans(const String& text, size_t maxChars,
+                                   size_t outStart[2], size_t outEnd[2]);
 
     bool isEditableTextSetting(int row) const;
     bool isActionSetting(int row) const;
