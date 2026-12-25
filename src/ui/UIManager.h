@@ -81,6 +81,10 @@ class UIManager {
 public:
     static const char* const kQuickBots[6];
     static constexpr int kQuickBotCount = 6;
+    static constexpr int kAprsThursdayPresetIdx = 6;
+    static constexpr int kNewChatCustomIdx = 7;
+    static constexpr int kNewChatItemCount = 8;
+    static constexpr size_t kMaxChatMsgLen = 65;
 
     bool begin(SemaphoreHandle_t spiMutex, SystemState* state,
                MessageStore* store, TransportManager* transport,

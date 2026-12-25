@@ -318,7 +318,9 @@ void UIManager::formatDistance(float km, char* out, size_t len) {
 
 const char* UIManager::headingToCardinal(float deg) {
     static const char* dirs[8] = {"N", "NE", "E", "SE", "S", "SO", "O", "NO"};
-    int idx = (int)floor((fmod(deg + 360.0f, 360.0f) + 22.5f) / 45.0f) & 7;
+    if (!std::isfinite(deg)) return "-";
+    float norm = fmodf(fmodf(deg, 360.0f) + 360.0f, 360.0f);
+    int idx = (int)floorf((norm + 22.5f) / 45.0f) & 7;
     return dirs[idx];
 }
 
@@ -898,15 +900,18 @@ void UIManager::drawNewChatModal(TFT_eSprite& gfx) {
     gfx.drawString("NUEVO CHAT / SELECCIONAR BOT", 160, 36);
     gfx.setTextDatum(TL_DATUM);
 
-    for (int i = 0; i <= kQuickBotCount; i++) {
-        int y = 45 + i * 22;
+    for (int i = 0; i < kNewChatItemCount; i++) {
+        int y = 44 + i * 19;
         uint16_t bg = (i == _newChatBotIdx) ? 0x03E0 : 0x1082;
-        gfx.fillRoundRect(28, y, 264, 20, 4, bg);
+        gfx.fillRoundRect(28, y, 264, 17, 4, bg);
         gfx.setTextSize(1);
-        gfx.setTextColor(TFT_WHITE, bg);
-        gfx.setCursor(36, y + 6);
+        gfx.setCursor(36, y + 5);
         if (i < kQuickBotCount) {
+            gfx.setTextColor(TFT_WHITE, bg);
             gfx.print(kQuickBots[i]);
+        } else if (i == kAprsThursdayPresetIdx) {
+            gfx.setTextColor(TFT_CYAN, bg);
+            gfx.print("* APRSThursday (HOTG -> ANSRVR)");
         } else {
             gfx.setTextColor(TFT_YELLOW, bg);
             gfx.print("+ ESCRIBIR INDICATIVO LIBRE...");

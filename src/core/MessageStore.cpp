@@ -108,6 +108,7 @@ void MessageStore::rewriteHistoryToSd() {
     if (!snapshot) snapshot = (AprsMessage*)malloc(MAX_MESSAGES * sizeof(AprsMessage));
     if (!snapshot) return;
 
+    bool gotSnap = false;
     size_t count = 0;
     if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(150)) == pdTRUE) {
         count = _messageCount;
@@ -115,6 +116,13 @@ void MessageStore::rewriteHistoryToSd() {
             memcpy(snapshot, _messages, count * sizeof(AprsMessage));
         }
         xSemaphoreGive(_mutex);
+        gotSnap = true;
+    }
+
+    if (!gotSnap) {
+        free(snapshot);
+        DebugLog::log(DebugCat::SYS, true, "Msg mutex busy (rewrite)");
+        return;
     }
 
     bool ok = false;
@@ -688,7 +696,14 @@ bool MessageStore::getMessage(size_t idx, AprsMessage& out) {
 }
 
 bool MessageStore::peerMatches(const char* msgPeer, const char* filterPeer) {
+    if (!msgPeer || !filterPeer) return false;
     if (strcasecmp(msgPeer, filterPeer) == 0) return true;
+
+    // WHO-IS contiene un guion en el nombre base, pero se agrupa bajo "WHO-IS" en bandeja
+    if (strcasecmp(filterPeer, "WHO-IS") == 0 &&
+        strncasecmp(msgPeer, "WHO-IS-", 7) == 0) {
+        return true;
+    }
 
     if (strchr(filterPeer, '-') == nullptr) {
         char root[12];

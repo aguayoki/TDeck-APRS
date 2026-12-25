@@ -199,9 +199,14 @@ void UIManager::handleCharInput(char c) {
                 _settingEditBuf += c;
                 _needsFullRedraw = true;
             }
+        } else if (_settingsRow == SET_CALLSIGN) {
+            if (((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                 (c >= '0' && c <= '9') || c == '-') && _settingEditBuf.length() < maxLen) {
+                _settingEditBuf += (char)toupper(c);
+                _needsFullRedraw = true;
+            }
         } else if (c >= 32 && c <= 126 && _settingEditBuf.length() < maxLen) {
-            char ch = (_settingsRow == SET_CALLSIGN) ? (char)toupper(c) : c;
-            _settingEditBuf += ch;
+            _settingEditBuf += c;
             _needsFullRedraw = true;
         }
         return;
@@ -278,26 +283,33 @@ void UIManager::handleCharInput(char c) {
     }
 
     if (_currentView == ActiveView::MESSAGING) {
+        static uint32_t lastLimitToastMs = 0;
+
         if (c == 0x1B) {
+            lastLimitToastMs = 0;
             openChatInbox();
             return;
         }
         if (c == '\t') {
+            lastLimitToastMs = 0;
             startEditingPeer();
             return;
         }
 
         if (c == '\r' || c == '\n') {
+            lastLimitToastMs = 0;
             sendCurrentMessage();
             return;
         } else if (c == '\b' || c == 0x7F) {
+            lastLimitToastMs = 0;
             if (_composeText.length() > 0) {
                 _composeText.remove(_composeText.length() - 1);
                 _needsFullRedraw = true;
             }
             return;
-        } else if (c >= 32 && c <= 126 && _composeText.length() < 65) {
-            if (_composeText.length() == 0 && c >= '1' && c <= '5') {
+        } else if (c >= 32 && c <= 126) {
+            size_t curLen = _composeText.length();
+            if (curLen == 0 && c >= '1' && c <= '5') {
                 if (c == '1') _currentView = ActiveView::MAIN_TRACKER;
                 else if (c == '2') _currentView = ActiveView::STATION_LIST;
                 else if (c == '3') openChatInbox();
@@ -306,10 +318,23 @@ void UIManager::handleCharInput(char c) {
                 _needsFullRedraw = true;
                 return;
             }
-            _composeText += c;
-            _needsFullRedraw = true;
+            if (curLen < kMaxChatMsgLen) {
+                _composeText += c;
+                _needsFullRedraw = true;
+            } else {
+                uint32_t now = millis();
+                if (lastLimitToastMs == 0 || (now - lastLimitToastMs >= 1500UL)) {
+                    lastLimitToastMs = (now == 0) ? 1UL : now;
+                    char limMsg[36];
+                    snprintf(limMsg, sizeof(limMsg), "Limite: %u car. (Enter=TX)",
+                             (unsigned)kMaxChatMsgLen);
+                    showToast(limMsg);
+                }
+            }
             return;
         }
+        // Evita que teclas no manejadas en el chat disparen atajos globales (C, Z, H, etc.)
+        return;
     }
 
     if (_currentView == ActiveView::TACTICAL_MAP) {
@@ -571,7 +596,7 @@ void UIManager::pollTrackball() {
             } else if (_wifiScanModal) {
                 _wifiTargetSlot = (_wifiTargetSlot + 1) % 3;
             } else if (_newChatModal) {
-                if (_newChatBotIdx < kQuickBotCount) _newChatBotIdx++;
+                if (_newChatBotIdx < kNewChatCustomIdx) _newChatBotIdx++;
             } else {
                 switch (_currentView) {
                     case ActiveView::MAIN_TRACKER:
@@ -665,7 +690,7 @@ void UIManager::pollTrackball() {
             } else if (_wifiScanModal) {
                 if (_wifiScanRow + 1 < _scannedCount) _wifiScanRow++;
             } else if (_newChatModal) {
-                if (_newChatBotIdx < kQuickBotCount) _newChatBotIdx++;
+                if (_newChatBotIdx < kNewChatCustomIdx) _newChatBotIdx++;
             } else {
                 switch (_currentView) {
                     case ActiveView::MAIN_TRACKER: {
@@ -733,6 +758,13 @@ void UIManager::pollTrackball() {
                 if (_newChatBotIdx < kQuickBotCount) {
                     selectChatPeer(kQuickBots[_newChatBotIdx]);
                     _currentView = ActiveView::MESSAGING;
+                } else if (_newChatBotIdx == kAprsThursdayPresetIdx) {
+                    selectChatPeer("ANSRVR");
+                    _composeText = "CQ HOTG de ";
+                    _composeText += _state->activeCallsign;
+                    _composeText += " 73!";
+                    _currentView = ActiveView::MESSAGING;
+                    showToast("Preset HOTG listo (Enter=TX)");
                 } else {
                     startEditingPeer();
                 }
@@ -991,13 +1023,21 @@ void UIManager::pollTouch() {
                         }
                         _needsFullRedraw = true;
                     } else if (_newChatModal) {
-                        if (ty >= 44 && ty <= 198 && tx >= 24 && tx <= 296) {
-                            int r = (ty - 44) / 22;
+                        if (ty >= 44 && ty < 44 + kNewChatItemCount * 19 && tx >= 24 && tx <= 296) {
+                            int r = (ty - 44) / 19;
                             if (r >= 0 && r < kQuickBotCount) {
                                 _newChatModal = false;
                                 selectChatPeer(kQuickBots[r]);
                                 _currentView = ActiveView::MESSAGING;
-                            } else if (r == kQuickBotCount) {
+                            } else if (r == kAprsThursdayPresetIdx) {
+                                _newChatModal = false;
+                                selectChatPeer("ANSRVR");
+                                _composeText = "CQ HOTG de ";
+                                _composeText += _state->activeCallsign;
+                                _composeText += " 73!";
+                                _currentView = ActiveView::MESSAGING;
+                                showToast("Preset HOTG listo (Enter=TX)");
+                            } else if (r == kNewChatCustomIdx) {
                                 _newChatModal = false;
                                 startEditingPeer();
                             }

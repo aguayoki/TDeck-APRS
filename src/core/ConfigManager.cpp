@@ -84,16 +84,59 @@ const char* ConfigManager::getAprsIsServer(uint8_t idx) {
     return kAprsIsServers[idx % kAprsServerCount];
 }
 
+static void sanitizeCallsign(const char* in, char* out, size_t maxLen) {
+    if (!out || maxLen == 0) return;
+    if (!in) {
+        out[0] = '\0';
+        return;
+    }
+    size_t j = 0;
+    bool seenDash = false;
+    for (size_t i = 0; in[i] != '\0' && j + 1 < maxLen; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (isalnum(c)) {
+            out[j++] = (char)toupper(c);
+        } else if (c == '-' && j > 0 && !seenDash) {
+            out[j++] = '-';
+            seenDash = true;
+        }
+        // Espacios u otros simbolos invalidos se descartan
+    }
+    while (j > 0 && out[j - 1] == '-') {
+        j--;
+    }
+    out[j] = '\0';
+}
+
+static void trimInPlace(char* str) {
+    if (!str) return;
+    size_t len = strlen(str);
+    size_t start = 0;
+    while (start < len && isspace((unsigned char)str[start])) start++;
+    size_t end = len;
+    while (end > start && isspace((unsigned char)str[end - 1])) end--;
+    if (start > 0 && end > start) {
+        memmove(str, str + start, end - start);
+    }
+    str[end - start] = '\0';
+}
+
 bool ConfigManager::isUnconfiguredCallsign(const SystemState& state) {
-    return (strlen(state.baseCallsign) < 3) ||
-           (strncasecmp(state.baseCallsign, "N0CALL", 6) == 0);
+    char clean[12];
+    sanitizeCallsign(state.baseCallsign, clean, sizeof(clean));
+    return (strlen(clean) < 3) ||
+           (strncasecmp(clean, "N0CALL", 6) == 0);
 }
 
 uint16_t ConfigManager::computeAprsPasscode(const char* callsign) {
     char base[12];
     int j = 0;
+    if (!callsign) return 0;
     for (int i = 0; callsign[i] != '\0' && callsign[i] != '-' && j < 10; i++) {
-        base[j++] = (char)toupper((unsigned char)callsign[i]);
+        unsigned char c = (unsigned char)callsign[i];
+        if (isalnum(c)) {
+            base[j++] = (char)toupper(c);
+        }
     }
     base[j] = '\0';
 
@@ -156,6 +199,13 @@ void ConfigManager::applyOperatingMode(SystemState& state) {
 
     state.activeSymbol = state.sosActive ? '!' : state.modeSymbols[mIdx];
 
+    char cleanBase[12];
+    sanitizeCallsign(state.baseCallsign, cleanBase, sizeof(cleanBase));
+    if (cleanBase[0] != '\0') {
+        strncpy(state.baseCallsign, cleanBase, sizeof(state.baseCallsign) - 1);
+        state.baseCallsign[sizeof(state.baseCallsign) - 1] = '\0';
+    }
+
     if (!state.autoSsidByMode) {
         strncpy(state.activeCallsign, state.baseCallsign, sizeof(state.activeCallsign) - 1);
         state.activeCallsign[sizeof(state.activeCallsign) - 1] = '\0';
@@ -189,9 +239,12 @@ void ConfigManager::load(SystemState& state) {
 
     uint8_t rawTmode       = prefs.getUChar("tmode", (uint8_t)TransportMode::AUTO_HYBRID);
     state.transportMode    = (rawTmode <= 3) ? (TransportMode)rawTmode : TransportMode::AUTO_HYBRID;
-    state.operatingMode    = (OperatingMode)prefs.getUChar("op_mode", (uint8_t)OperatingMode::WALK);
-    state.positionMode     = (PositionMode)prefs.getUChar("pos_mode", (uint8_t)PositionMode::AUTO_PRIO);
-    state.soundAlertMode   = (SoundAlertMode)prefs.getUChar("snd_al", (uint8_t)SoundAlertMode::ALL);
+    uint8_t rawOpMode      = prefs.getUChar("op_mode", (uint8_t)OperatingMode::WALK);
+    uint8_t rawPosMode     = prefs.getUChar("pos_mode", (uint8_t)PositionMode::AUTO_PRIO);
+    uint8_t rawSndMode     = prefs.getUChar("snd_al", (uint8_t)SoundAlertMode::ALL);
+    state.operatingMode    = (rawOpMode <= 3) ? (OperatingMode)rawOpMode : OperatingMode::WALK;
+    state.positionMode     = (rawPosMode <= 2) ? (PositionMode)rawPosMode : PositionMode::AUTO_PRIO;
+    state.soundAlertMode   = (rawSndMode <= 2) ? (SoundAlertMode)rawSndMode : SoundAlertMode::ALL;
     uint8_t rawMapLayer    = prefs.getUChar("map_lyr", (uint8_t)MapLayer::OSM);
     state.mapLayer         = (rawMapLayer < (uint8_t)MapLayer::COUNT) ? (MapLayer)rawMapLayer : MapLayer::OSM;
     state.loraEnabled      = prefs.getBool("lora_on", true);
@@ -233,11 +286,13 @@ void ConfigManager::load(SystemState& state) {
     state.lastGpsAltM      = prefs.getFloat("lgps_alt", state.manualAltM);
 
     String call = prefs.getString("callsign", DEFAULT_CALLSIGN);
-    if (call.length() == 0) call = DEFAULT_CALLSIGN;
-    strncpy(state.baseCallsign, call.c_str(), sizeof(state.baseCallsign) - 1);
-    state.baseCallsign[sizeof(state.baseCallsign) - 1] = '\0';
+    sanitizeCallsign(call.c_str(), state.baseCallsign, sizeof(state.baseCallsign));
+    if (state.baseCallsign[0] == '\0') {
+        sanitizeCallsign(DEFAULT_CALLSIGN, state.baseCallsign, sizeof(state.baseCallsign));
+    }
 
     String cmt = prefs.getString("comment", DEFAULT_APRS_COMMENT);
+    cmt.trim();
     if (cmt.length() == 0) cmt = DEFAULT_APRS_COMMENT;
     strncpy(state.aprsComment, cmt.c_str(), sizeof(state.aprsComment) - 1);
     state.aprsComment[sizeof(state.aprsComment) - 1] = '\0';
@@ -520,11 +575,12 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
     int iVal = 0;
     bool bVal = false;
 
-    if (parseJsonString(json, "callsign", buf, sizeof(state.baseCallsign)) && strlen(buf) > 0) {
-        strncpy(state.baseCallsign, buf, sizeof(state.baseCallsign) - 1);
-        state.baseCallsign[sizeof(state.baseCallsign) - 1] = '\0';
-        for (size_t i = 0; state.baseCallsign[i]; i++) {
-            state.baseCallsign[i] = (char)toupper((unsigned char)state.baseCallsign[i]);
+    if (parseJsonString(json, "callsign", buf, sizeof(buf))) {
+        char cleanCall[12];
+        sanitizeCallsign(buf, cleanCall, sizeof(cleanCall));
+        if (cleanCall[0] != '\0') {
+            strncpy(state.baseCallsign, cleanCall, sizeof(state.baseCallsign) - 1);
+            state.baseCallsign[sizeof(state.baseCallsign) - 1] = '\0';
         }
     }
     if (parseJsonBool(json, "autoSsidByMode", bVal)) state.autoSsidByMode = bVal;
@@ -532,22 +588,32 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
     if (parseJsonInt(json, "ssidBike", iVal))  state.modeSsids[1] = (uint8_t)constrain(iVal, 0, 15);
     if (parseJsonInt(json, "ssidDrive", iVal)) state.modeSsids[2] = (uint8_t)constrain(iVal, 0, 15);
     if (parseJsonInt(json, "ssidFixed", iVal)) state.modeSsids[3] = (uint8_t)constrain(iVal, 0, 15);
-    if (parseJsonString(json, "comment", buf, sizeof(state.aprsComment))) {
+    if (parseJsonString(json, "comment", buf, sizeof(buf))) {
+        trimInPlace(buf);
         strncpy(state.aprsComment, buf, sizeof(state.aprsComment) - 1);
         state.aprsComment[sizeof(state.aprsComment) - 1] = '\0';
     }
     if (parseJsonInt(json, "positionMode", iVal)) state.positionMode = (PositionMode)(constrain(iVal, 0, 2));
-    if (parseJsonDouble(json, "manualLat", dVal) && dVal >= -90.0 && dVal <= 90.0) state.manualLat = dVal;
-    if (parseJsonDouble(json, "manualLon", dVal) && dVal >= -180.0 && dVal <= 180.0) state.manualLon = dVal;
+    bool hasLat = false;
+    bool hasLon = false;
+    if (parseJsonDouble(json, "manualLat", dVal) && dVal >= -90.0 && dVal <= 90.0) {
+        state.manualLat = dVal;
+        hasLat = true;
+    }
+    if (parseJsonDouble(json, "manualLon", dVal) && dVal >= -180.0 && dVal <= 180.0) {
+        state.manualLon = dVal;
+        hasLon = true;
+    }
     if (parseJsonDouble(json, "manualAltM", dVal)) state.manualAltM = (float)dVal;
 
-    if (parseJsonString(json, "manualGrid", buf, sizeof(state.manualGrid)) && strlen(buf) >= 4) {
+    if (parseJsonString(json, "manualGrid", buf, sizeof(buf))) {
+        trimInPlace(buf);
         double gLat = 0.0, gLon = 0.0;
-        if (maidenheadToLatLon(buf, gLat, gLon)) {
+        if (strlen(buf) >= 4 && maidenheadToLatLon(buf, gLat, gLon)) {
             strncpy(state.manualGrid, buf, sizeof(state.manualGrid) - 1);
             state.manualGrid[sizeof(state.manualGrid) - 1] = '\0';
-            // Si no venían lat/lon explícitos distintos, sincronizar
-            if (!parseJsonDouble(json, "manualLat", dVal)) {
+            // Si no venían ambas lat/lon válidas explícitas, sincronizar desde el Grid
+            if (!hasLat || !hasLon) {
                 state.manualLat = gLat;
                 state.manualLon = gLon;
             }
@@ -564,13 +630,14 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
     if (parseJsonInt(json, "aprsIsServerIdx", iVal)) state.aprsIsServerIdx = (uint8_t)constrain(iVal, 0, kAprsServerCount - 1);
     if (parseJsonBool(json, "smartBeaconing", bVal)) state.smartBeaconing = bVal;
     if (parseJsonInt(json, "soundAlertMode", iVal)) state.soundAlertMode = (SoundAlertMode)(constrain(iVal, 0, 2));
-    if (parseJsonInt(json, "screenTimeoutSec", iVal)) state.screenTimeoutSec = (uint8_t)iVal;
+    if (parseJsonInt(json, "screenTimeoutSec", iVal)) state.screenTimeoutSec = (uint8_t)constrain(iVal, 0, 255);
     if (parseJsonInt(json, "screenBrightness", iVal)) state.screenBrightness = (uint8_t)constrain(iVal, 10, 100);
     if (parseJsonInt(json, "gpsBaudMode", iVal)) state.gpsBaudMode = (uint8_t)constrain(iVal, 0, 2);
     if (parseJsonInt(json, "utcOffsetHours", iVal)) state.utcOffsetHours = (int8_t)constrain(iVal, -12, 14);
     if (parseJsonInt(json, "mapLayer", iVal)) state.mapLayer = (MapLayer)(constrain(iVal, 0, (int)MapLayer::COUNT - 1));
 
     if (parseJsonString(json, "mapApiKey", buf, sizeof(state.mapApiKey))) {
+        trimInPlace(buf);
         strncpy(state.mapApiKey, buf, sizeof(state.mapApiKey) - 1);
         state.mapApiKey[sizeof(state.mapApiKey) - 1] = '\0';
     }

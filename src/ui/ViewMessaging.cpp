@@ -130,6 +130,9 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
     gfx.fillRect(0, 25, 320, 20, hdrBg);
     gfx.setTextSize(1);
 
+    size_t curLen = _composeText.length();
+    size_t rem = (curLen < kMaxChatMsgLen) ? (kMaxChatMsgLen - curLen) : 0;
+
     if (_editingPeer) {
         gfx.setTextColor(TFT_WHITE, hdrBg);
         gfx.setCursor(6, 31);
@@ -137,7 +140,24 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
     } else {
         gfx.setTextColor(TFT_YELLOW, hdrBg);
         gfx.setCursor(6, 31);
-        gfx.printf("PARA: %s  (TB Arriba/Abajo: Scroll)", _chatPeer);
+        gfx.printf("PARA: %s (TB:Scroll)", _chatPeer);
+
+        char cntBuf[24];
+        snprintf(cntBuf, sizeof(cntBuf), "%u/%u (quedan %u)",
+                 (unsigned)curLen, (unsigned)kMaxChatMsgLen, (unsigned)rem);
+
+        uint16_t pillBg = (rem == 0) ? TFT_RED : ((rem <= 10) ? 0x4100 : 0x1082);
+        uint16_t pillBd = (rem == 0) ? TFT_WHITE : ((rem <= 10) ? TFT_YELLOW : TFT_DARKCYAN);
+        uint16_t pillTx = (rem == 0) ? TFT_WHITE : ((rem <= 10) ? TFT_YELLOW : TFT_LIGHTGREY);
+
+        int pillW = (int)strlen(cntBuf) * 6 + 10;
+        int pillX = 316 - pillW;
+        gfx.fillRoundRect(pillX, 28, pillW, 14, 3, pillBg);
+        gfx.drawRoundRect(pillX, 28, pillW, 14, 3, pillBd);
+        gfx.setTextDatum(MC_DATUM);
+        gfx.setTextColor(pillTx, pillBg);
+        gfx.drawString(cntBuf, pillX + pillW / 2, 35);
+        gfx.setTextDatum(TL_DATUM);
     }
 
     size_t peerTotal = _store->getPeerMessageCount(_chatPeer);
@@ -199,7 +219,12 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
         gfx.print("Escribe el mensaje con el teclado y pulsa Enter.");
     }
 
-    gfx.drawRect(4, 172, 312, 30, _editingPeer ? TFT_DARKGREY : TFT_WHITE);
+    uint16_t boxBorder = _editingPeer ? TFT_DARKGREY :
+                         ((rem == 0) ? TFT_RED : ((rem <= 10) ? TFT_YELLOW : TFT_WHITE));
+    gfx.drawRect(4, 172, 312, 30, boxBorder);
+    if (!_editingPeer && rem == 0) {
+        gfx.drawRect(5, 173, 310, 28, TFT_RED);
+    }
     gfx.setTextSize(2);
     gfx.setTextColor(_editingPeer ? TFT_DARKGREY : TFT_WHITE, TFT_BLACK);
     gfx.setCursor(8, 179);

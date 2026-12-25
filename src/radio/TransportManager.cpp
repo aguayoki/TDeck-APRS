@@ -126,6 +126,14 @@ static bool isFromRfViaIgate(const String& rawLine) {
             path.indexOf(",qAr,") >= 0);
 }
 
+static bool isInnerPathFromTcpip(const String& line) {
+    int gtIdx = line.indexOf('>');
+    int colonIdx = line.indexOf(':', (gtIdx >= 0) ? gtIdx + 1 : 0);
+    if (gtIdx < 0 || colonIdx <= gtIdx) return false;
+    String path = line.substring(gtIdx + 1, colonIdx);
+    return (path.indexOf(",TCPIP") >= 0 || path.indexOf(",TCPXX") >= 0);
+}
+
 // Valida estrictamente "ack<id>" / "rej<id>" (1..5 digitos, 1..255, sin texto extra)
 static bool parseStrictAckRej(const String& body, const char* prefix, uint8_t& outSeq) {
     outSeq = 0;
@@ -520,25 +528,146 @@ static void appendToken(char* out, size_t outSize, const char* token) {
     strncat(out, token, avail);
 }
 
-static void normalizeSpacesAndPrintable(const String& in, char* out, size_t outSize) {
+static char mapLatin1SymbolToAscii(uint8_t b) {
+    switch (b) {
+        case 0xA0: return ' ';  // NBSP
+        case 0xA1: return '!';  // ¡
+        case 0xAA: return 'a';  // ª
+        case 0xAB: return '"';  // «
+        case 0xB2: return '2';  // ²
+        case 0xB3: return '3';  // ³
+        case 0xB4: return '\''; // ´
+        case 0xB7: return '.';  // ·
+        case 0xB9: return '1';  // ¹
+        case 0xBA: return 'o';  // º
+        case 0xBB: return '"';  // »
+        case 0xBF: return '?';  // ¿
+        default:   return 0;    // omite simbolos no representables (ej. ° en 22°C -> 22C)
+    }
+}
+
+// Convierte UTF-8 / ISO-8859-1 / Windows-1252 latino a ASCII imprimible (7 bits)
+// para evitar glifos corruptos en TFT_eSPI (ej. Zuñiga -> Zuniga, Cámara -> Camara).
+static void foldLatinToAscii(const String& in, char* out, size_t outSize, bool collapseSpaces) {
     if (!out || outSize == 0) return;
+
+    static const char kLatin1C0ToFF[65] =
+        "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTs"
+        "aaaaaaaceeeeiiiidnooooo/ouuuuyty";
+
+    size_t len = (size_t)in.length();
+    size_t i = 0;
     size_t o = 0;
     bool pendingSpace = false;
 
-    for (size_t i = 0; i < (size_t)in.length() && o + 1 < outSize; i++) {
-        unsigned char ch = (unsigned char)in.charAt((unsigned int)i);
-        if (ch <= 32 || ch > 126) {
-            if (o > 0) pendingSpace = true;
+    auto emitChar = [&](char c) {
+        if (collapseSpaces) {
+            if (c == ' ') {
+                if (o > 0) pendingSpace = true;
+                return;
+            }
+            if (pendingSpace) {
+                if (o + 2 >= outSize) {
+                    o = outSize - 1;
+                    return;
+                }
+                out[o++] = ' ';
+                pendingSpace = false;
+            }
+        }
+        if (o + 1 < outSize) {
+            out[o++] = c;
+        }
+    };
+
+    while (i < len && o + 1 < outSize) {
+        uint8_t b = (uint8_t)in.charAt((unsigned int)i);
+
+        // ASCII imprimible
+        if (b >= 32 && b <= 126) {
+            emitChar((char)b);
+            i++;
             continue;
         }
-        if (pendingSpace) {
-            if (o + 2 >= outSize) break;
-            out[o++] = ' ';
-            pendingSpace = false;
+        // Controles / saltos de linea / tabulaciones -> espacio
+        if (b < 32 || b == 127) {
+            emitChar(' ');
+            i++;
+            continue;
         }
-        out[o++] = (char)ch;
+        // UTF-8 2 bytes: U+00C0..U+00FF (0xC3 0x80..0xBF)
+        if (b == 0xC3 && i + 1 < len) {
+            uint8_t b2 = (uint8_t)in.charAt((unsigned int)(i + 1));
+            if (b2 >= 0x80 && b2 <= 0xBF) {
+                emitChar(kLatin1C0ToFF[b2 - 0x80]);
+                i += 2;
+                continue;
+            }
+        }
+        // UTF-8 2 bytes: U+00A0..U+00BF (0xC2 0xA0..0xBF)
+        if (b == 0xC2 && i + 1 < len) {
+            uint8_t b2 = (uint8_t)in.charAt((unsigned int)(i + 1));
+            if (b2 >= 0xA0 && b2 <= 0xBF) {
+                char m = mapLatin1SymbolToAscii(b2);
+                if (m != 0) emitChar(m);
+                i += 2;
+                continue;
+            }
+        }
+        // UTF-8 3 bytes: puntuacion tipografica U+2010..U+2026 (0xE2 0x80 xx)
+        if (b == 0xE2 && i + 2 < len) {
+            uint8_t b2 = (uint8_t)in.charAt((unsigned int)(i + 1));
+            uint8_t b3 = (uint8_t)in.charAt((unsigned int)(i + 2));
+            if (b2 == 0x80 && (b3 & 0xC0) == 0x80) {
+                if (b3 >= 0x90 && b3 <= 0x95) emitChar('-');
+                else if (b3 == 0x98 || b3 == 0x99) emitChar('\'');
+                else if (b3 == 0x9C || b3 == 0x9D) emitChar('"');
+                else if (b3 == 0xA2) emitChar('-');
+                else if (b3 == 0xA6) { emitChar('.'); emitChar('.'); emitChar('.'); }
+                i += 3;
+                continue;
+            }
+        }
+        // Otros multibyte UTF-8 validos (ej. emojis, otros alfabetos): descartar secuencia completa
+        if ((b >= 0xC2 && b <= 0xDF) && i + 1 < len && ((uint8_t)in.charAt((unsigned int)(i + 1)) & 0xC0) == 0x80) {
+            i += 2;
+            continue;
+        }
+        if ((b >= 0xE0 && b <= 0xEF) && i + 2 < len &&
+            ((uint8_t)in.charAt((unsigned int)(i + 1)) & 0xC0) == 0x80 &&
+            ((uint8_t)in.charAt((unsigned int)(i + 2)) & 0xC0) == 0x80) {
+            i += 3;
+            continue;
+        }
+        if ((b >= 0xF0 && b <= 0xF7) && i + 3 < len &&
+            ((uint8_t)in.charAt((unsigned int)(i + 1)) & 0xC0) == 0x80 &&
+            ((uint8_t)in.charAt((unsigned int)(i + 2)) & 0xC0) == 0x80 &&
+            ((uint8_t)in.charAt((unsigned int)(i + 3)) & 0xC0) == 0x80) {
+            i += 4;
+            continue;
+        }
+        // Respaldo ISO-8859-1 / Windows-1252 (1 byte)
+        if (b >= 0xC0) {
+            emitChar(kLatin1C0ToFF[b - 0xC0]);
+        } else if (b >= 0xA0) {
+            char m = mapLatin1SymbolToAscii(b);
+            if (m != 0) emitChar(m);
+        } else if (b == 0x85) {
+            emitChar('.'); emitChar('.'); emitChar('.');
+        } else if (b == 0x91 || b == 0x92) {
+            emitChar('\'');
+        } else if (b == 0x93 || b == 0x94) {
+            emitChar('"');
+        } else if (b == 0x96 || b == 0x97) {
+            emitChar('-');
+        }
+        i++;
     }
     out[o] = '\0';
+}
+
+static void normalizeSpacesAndPrintable(const String& in, char* out, size_t outSize) {
+    foldLatinToAscii(in, out, outSize, true);
 }
 
 static void stripDaoAndTelemetry(String& text, bool& hadTelemetry) {
@@ -1004,6 +1133,191 @@ static void formatWxComment(const ParsedWxDetails& d, bool hasAlt, int altM,
     }
 }
 
+static void extractMicEAltitude(String& text, bool& hasAlt, int& altM) {
+    if (hasAlt || text.length() < 4) return;
+
+    // Extension de altitud Mic-E: 3 bytes Base-91 + '}' al inicio o tras marcador de equipo (1 byte)
+    int startLimit = min((int)text.length() - 4, 2);
+    for (int pos = 0; pos <= startLimit; pos++) {
+        if (pos > 0) {
+            char pfx = text.charAt(0);
+            if (pfx != '>' && pfx != '`' && pfx != '\'' && pfx != ']' && pfx != '"' && pfx != ' ') {
+                continue;
+            }
+            if (pos > 1) continue;
+        }
+        if (text.charAt(pos + 3) != '}') continue;
+        uint8_t c0 = (uint8_t)text.charAt(pos);
+        uint8_t c1 = (uint8_t)text.charAt(pos + 1);
+        uint8_t c2 = (uint8_t)text.charAt(pos + 2);
+        if (c0 < 33 || c0 > 123 || c1 < 33 || c1 > 123 || c2 < 33 || c2 > 123) continue;
+
+        int32_t rawAlt = (int32_t)(c0 - 33) * 8281L +
+                         (int32_t)(c1 - 33) * 91L +
+                         (int32_t)(c2 - 33) - 10000L;
+        if (rawAlt >= -1000L && rawAlt <= 50000L) {
+            hasAlt = true;
+            altM = (int)rawAlt;
+            // Elimina el marcador de 1 byte previo solo si es prefijo de tipo Mic-E
+            int cutFrom = (pos == 1 && text.charAt(0) != ' ') ? 0 : pos;
+            text = text.substring(0, cutFrom) + " " + text.substring(pos + 4);
+            return;
+        }
+    }
+}
+
+static const char* micEStatusShortLabel(uint8_t msgCode, bool isCustom) {
+    if (isCustom) {
+        static const char* const kCustomLbl[8] = {
+            "EMERG", "Cst6", "Cst5", "Cst4", "Cst3", "Cst2", "Cst1", "Cst0"
+        };
+        return kCustomLbl[msgCode & 7U];
+    }
+    static const char* const kStdLbl[8] = {
+        "EMERG", "Prio", "Espec", "Asig", "Regreso", "EnServ", "EnRuta", "OffDuty"
+    };
+    return kStdLbl[msgCode & 7U];
+}
+
+static bool decodeMicEPosition(const char* dest, const String& info,
+                               double& outLat, double& outLon, char& outSym,
+                               bool& hasCourse, int& courseDeg,
+                               bool& hasSpeed, float& speedKmh,
+                               uint8_t& outMsgCode, bool& outIsCustom,
+                               String& outRawComment) {
+    if (!dest || strlen(dest) != 6 || info.length() < 9) return false;
+    uint8_t dti = (uint8_t)info.charAt(0);
+    if (dti != '\'' && dti != '`' && dti != 0x1C && dti != 0x1D) return false;
+
+    int latDigits[6] = {0};
+    int msgBits[3] = {0};
+    bool customFlags[3] = {false, false, false};
+    bool isNorth = false;
+    bool lonOffset100 = false;
+    bool isWest = false;
+
+    for (int i = 0; i < 6; i++) {
+        char c = dest[i];
+        int d = 0;
+        int mb = 0;
+        bool isCustom = false;
+        bool flag = false;
+
+        if (c >= '0' && c <= '9') {
+            d = c - '0';
+        } else if (c >= 'A' && c <= 'J' && i < 3) {
+            d = c - 'A';
+            mb = 1;
+            isCustom = true;
+        } else if (c == 'K' && i < 3) {
+            d = 0;
+            mb = 1;
+            isCustom = true;
+        } else if (c == 'L') {
+            d = 0;
+        } else if (c >= 'P' && c <= 'Y') {
+            d = c - 'P';
+            mb = 1;
+            flag = true;
+        } else if (c == 'Z') {
+            d = 0;
+            mb = 1;
+            flag = true;
+        } else {
+            return false;
+        }
+
+        latDigits[i] = d;
+        if (i < 3) {
+            msgBits[i] = mb;
+            customFlags[i] = isCustom;
+        } else if (i == 3) {
+            isNorth = flag;
+        } else if (i == 4) {
+            lonOffset100 = flag;
+        } else {
+            isWest = flag;
+        }
+    }
+
+    int latDeg = latDigits[0] * 10 + latDigits[1];
+    int latMin = latDigits[2] * 10 + latDigits[3];
+    int latHun = latDigits[4] * 10 + latDigits[5];
+    if (latDeg > 90 || latMin >= 60 || latHun >= 100) return false;
+
+    double dLat = (double)latDeg + ((double)latMin + (double)latHun / 100.0) / 60.0;
+    if (!isNorth) dLat = -dLat;
+    if (dLat < -90.0 || dLat > 90.0) return false;
+
+    uint8_t b1 = (uint8_t)info.charAt(1);
+    uint8_t b2 = (uint8_t)info.charAt(2);
+    uint8_t b3 = (uint8_t)info.charAt(3);
+    uint8_t b4 = (uint8_t)info.charAt(4);
+    uint8_t b5 = (uint8_t)info.charAt(5);
+    uint8_t b6 = (uint8_t)info.charAt(6);
+    if (b1 < 28 || b1 > 127 || b2 < 28 || b2 > 127 || b3 < 28 || b3 > 127 ||
+        b4 < 28 || b4 > 127 || b5 < 28 || b5 > 127 || b6 < 28 || b6 > 127) {
+        return false;
+    }
+
+    int lonDeg = (int)b1 - 28;
+    if (lonOffset100) lonDeg += 100;
+    if (lonDeg >= 180 && lonDeg <= 189) lonDeg -= 80;
+    else if (lonDeg >= 190 && lonDeg <= 199) lonDeg -= 190;
+    if (lonDeg < 0 || lonDeg > 180) return false;
+
+    int lonMin = (int)b2 - 28;
+    if (lonMin >= 60) lonMin -= 60;
+    if (lonMin < 0 || lonMin >= 60) return false;
+
+    int lonHun = (int)b3 - 28;
+    if (lonHun < 0 || lonHun >= 100) return false;
+
+    double dLon = (double)lonDeg + ((double)lonMin + (double)lonHun / 100.0) / 60.0;
+    if (isWest) dLon = -dLon;
+    if (dLon < -180.0 || dLon > 180.0) return false;
+
+    char sCode = info.charAt(7);
+    char sTbl = info.charAt(8);
+    bool validTbl = (sTbl == '/' || sTbl == '\\' ||
+                     (sTbl >= 'A' && sTbl <= 'Z') ||
+                     (sTbl >= '0' && sTbl <= '9'));
+    if (!validTbl || sCode < 33 || sCode > 126) return false;
+
+    int sp = (int)b4 - 28;
+    int dc = (int)b5 - 28;
+    int se = (int)b6 - 28;
+    int knots = sp * 10 + (dc / 10);
+    int crs = (dc % 10) * 100 + se;
+    if (knots >= 800) knots -= 800;
+    if (crs >= 400) crs -= 400;
+    if (knots >= 1 && knots <= 999) {
+        float kmh = knots * 1.852f;
+        if (kmh >= 1.5f) {
+            hasSpeed = true;
+            speedKmh = kmh;
+            if (crs >= 1 && crs <= 360) {
+                hasCourse = true;
+                courseDeg = crs % 360;
+            }
+        }
+    }
+
+    outLat = dLat;
+    outLon = dLon;
+    outSym = sCode;
+    outMsgCode = (uint8_t)((msgBits[0] << 2) | (msgBits[1] << 1) | msgBits[2]);
+    outIsCustom = customFlags[0] || customFlags[1] || customFlags[2];
+    outRawComment = (info.length() > 9) ? info.substring(9) : "";
+    return true;
+}
+
+static bool isSilentNonPositionDti(char dti) {
+    // Tramas APRS validas sin posicion (estado, capacidades, telemetria, consultas, WX crudo)
+    return (dti == '>' || dti == '<' || dti == 'T' ||
+            dti == '?' || dti == '#' || dti == '*');
+}
+
 static void IRAM_ATTR onLoraDio1Rise() {
     loraRxFlag = true;
 }
@@ -1327,11 +1641,11 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
     long altClamped = (long)constrain(altFeet, -999, 999999);
 
     char infoFull[148];
-    snprintf(infoFull, sizeof(infoFull), "!%s/%s%c%s/A=%06ld %s%s",
+    snprintf(infoFull, sizeof(infoFull), "=%s/%s%c%s/A=%06ld %s%s",
              latStr.c_str(), lonStr.c_str(), sym, csBuf, altClamped, cmtBuf, batFull);
 
     char infoCompact[88];
-    snprintf(infoCompact, sizeof(infoCompact), "!%s/%s%c%s/A=%06ld%s",
+    snprintf(infoCompact, sizeof(infoCompact), "=%s/%s%c%s/A=%06ld%s",
              latStr.c_str(), lonStr.c_str(), sym, csBuf, altClamped, batShort);
 
     bool okRf = false;
@@ -1942,6 +2256,7 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
     char dti = 0;
 
     // Desenvuelve trafico APRS de terceros (DTI '}') hasta 2 niveles (iGates LoRa APLRG1)
+    bool wasUnwrapped = false;
     for (int unwrap = 0; unwrap < 3; unwrap++) {
         gtIdx = workLine.indexOf('>');
         colonIdx = workLine.indexOf(':', gtIdx + 1);
@@ -1961,15 +2276,19 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
         dti = info.charAt(0);
         if (dti == '}') {
             workLine = info.substring(1);
+            wasUnwrapped = true;
             continue;
         }
         break;
     }
     if (sender == String(_state->activeCallsign)) return;
     if (dti == '}') return;
+    bool fromTcpipEcho = !fromInternet && wasUnwrapped && isInnerPathFromTcpip(workLine);
 
-    // Registra solo el emisor RF real (no estaciones de internet envueltas en '}')
-    if (!fromInternet && outerSender.length() > 0 && outerSender != String(_state->activeCallsign)) {
+    // Registra solo el emisor RF real (omite bots conocidos para no contaminar s_rfHeard)
+    if (!fromInternet && outerSender.length() > 0 &&
+        outerSender != String(_state->activeCallsign) &&
+        !isKnownMessagingBot(outerSender.c_str())) {
         markHeardOnRf(outerSender.c_str());
     }
 
@@ -1993,8 +2312,8 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
                 } else {
                     forgetIgateRfPeer(sender.c_str());
                 }
-            } else {
-                // Si el mensaje entro por RF (incluso via '}'), recuerda al remitente para responder por RF
+            } else if (!fromTcpipEcho && !isKnownMessagingBot(sender.c_str())) {
+                // Solo recuerda como par RF si no vino de un eco TCPIP ni de un bot conocido
                 markHeardOnRf(sender.c_str());
             }
 
@@ -2017,11 +2336,14 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
             uint8_t rxSeq = 0;
             String rxMsgId = "";
             extractTrailingMsgId(msgBody, rxMsgId, rxSeq);
-            while (msgBody.length() > 0 && (msgBody.endsWith(" ") || msgBody.endsWith("\t"))) {
-                msgBody.remove(msgBody.length() - 1);
+            char foldedMsg[68];
+            foldLatinToAscii(msgBody, foldedMsg, sizeof(foldedMsg), false);
+            size_t fmLen = strlen(foldedMsg);
+            while (fmLen > 0 && (foldedMsg[fmLen - 1] == ' ' || foldedMsg[fmLen - 1] == '\t')) {
+                foldedMsg[--fmLen] = '\0';
             }
 
-            bool isNewMsg = _store->recordIncoming(sender.c_str(), msgBody.c_str(), rxSeq, rxMsgId.c_str());
+            bool isNewMsg = _store->recordIncoming(sender.c_str(), foldedMsg, rxSeq, rxMsgId.c_str());
             if (isNewMsg) {
                 _state->unreadMessages++;
                 strncpy(_state->lastMsgSender, sender.c_str(), sizeof(_state->lastMsgSender) - 1);
@@ -2042,7 +2364,12 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
                 String ackPayload = ":" + String(paddedSender) + ":" + String(ackText);
 
                 if (!fromInternet) {
-                    if (_state->loraEnabled && _state->transportMode != TransportMode::WIFI_IS) {
+                    bool skipRedundantRfAck = fromTcpipEcho && !isNewMsg &&
+                                              _state->wifiEnabled && _state->aprsIsConnected;
+                    if (skipRedundantRfAck) {
+                        DebugLog::logf(DebugCat::RF, false, "RF ACK omit (eco TCPIP) %s %s",
+                                       sender.c_str(), ackText);
+                    } else if (_state->loraEnabled && _state->transportMode != TransportMode::WIFI_IS) {
                         const char* path = resolveRfPath(_config, _state, false);
                         String ackRf = buildRfAprsFrame(_state->activeCallsign, path, ackPayload.c_str());
                         int qRes = queuePendingRfAck(sender.c_str(), ackText, ackRf.c_str());
@@ -2076,10 +2403,16 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
         return;
     }
 
-    // 2. Posicion sin compresion o comprimida Base-91 (!, =, /, @) u Objeto (;)
+    // Ignora sin ruido en log las tramas APRS validas que no transportan posicion
+    if (isSilentNonPositionDti(dti)) {
+        return;
+    }
+
+    // 2. Posicion sin compresion, comprimida Base-91 (!, =, /, @), Objeto (;) o Mic-E (', `, 0x1C, 0x1D)
     int posOffset = -1;
     bool isObj = false;
     String entityName = sender;
+    bool isMicEDti = (dti == '\'' || dti == '`' || (uint8_t)dti == 0x1C || (uint8_t)dti == 0x1D);
 
     if (dti == '!' || dti == '=') {
         posOffset = 1;
@@ -2095,6 +2428,15 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
 
     bool parsedPos = false;
     bool usedBase91 = false;
+    bool usedMicE = false;
+    bool hasAlt = false;
+    int altM = 0;
+    bool hasCourse = false;
+    int courseDeg = 0;
+    bool hasSpeed = false;
+    float speedKmh = 0.0f;
+    uint8_t micEMsgCode = 7;
+    bool micEIsCustom = false;
     double lat = 0.0;
     double lon = 0.0;
     char sym = '-';
@@ -2167,6 +2509,22 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
         }
     }
 
+    // 2c. Formato Mic-E (Yaesu/Kenwood/trackers): direccion destino + 8 bytes comprimidos
+    if (!parsedPos && isMicEDti && gtIdx > 0 && colonIdx > gtIdx) {
+        String pathField = workLine.substring(gtIdx + 1, colonIdx);
+        int commaIdx = pathField.indexOf(',');
+        String toCall = (commaIdx >= 0) ? pathField.substring(0, commaIdx) : pathField;
+        toCall.trim();
+        toCall.toUpperCase();
+
+        if (decodeMicEPosition(toCall.c_str(), info, lat, lon, sym,
+                               hasCourse, courseDeg, hasSpeed, speedKmh,
+                               micEMsgCode, micEIsCustom, rawComment)) {
+            parsedPos = true;
+            usedMicE = true;
+        }
+    }
+
     if (!parsedPos) {
         if (!fromInternet) {
             DebugLog::logf(DebugCat::RF, false, "Sin decod DTI '%c' %s", dti, sender.c_str());
@@ -2176,12 +2534,6 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
 
     // 3. Formateo legible de comentario, WX, altitud, rumbo/velocidad y limpieza DAO/TLM
     bool isWx = (sym == '_');
-    bool hasAlt = false;
-    int altM = 0;
-    bool hasCourse = false;
-    int courseDeg = 0;
-    bool hasSpeed = false;
-    float speedKmh = 0.0f;
     bool hadTelemetry = false;
     ParsedWxDetails wxDetails{};
 
@@ -2240,11 +2592,14 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
                         formattedComment, sizeof(formattedComment));
     } else {
         String work = rawComment;
+        if (usedMicE) {
+            extractMicEAltitude(work, hasAlt, altM);
+        }
         stripDaoAndTelemetry(work, hadTelemetry);
         extractAndRemoveAltitude(work, hasAlt, altM);
         char phgRngBadge[16];
         phgRngBadge[0] = '\0';
-        if (!usedBase91) {
+        if (!usedBase91 && !usedMicE) {
             parseLeadingCourseSpeed(work, hasCourse, courseDeg, hasSpeed, speedKmh);
             parseLeadingPhgRng(work, phgRngBadge, sizeof(phgRngBadge));
         }
@@ -2253,6 +2608,9 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
         normalizeSpacesAndPrintable(work, cleanTail, sizeof(cleanTail));
 
         char tok[24];
+        if (usedMicE && micEMsgCode == 0) {
+            appendToken(formattedComment, sizeof(formattedComment), "[EMERG]");
+        }
         if (hasSpeed && speedKmh >= 1.5f) {
             if (hasCourse) {
                 snprintf(tok, sizeof(tok), "%s %.0fkm/h", degToCardinalEs(courseDeg), speedKmh);
@@ -2270,6 +2628,9 @@ void TransportManager::processIncomingAprsLine(const String& rawLine, bool fromI
         }
         if (cleanTail[0] != '\0') {
             appendToken(formattedComment, sizeof(formattedComment), cleanTail);
+        } else if (usedMicE && micEMsgCode != 0) {
+            appendToken(formattedComment, sizeof(formattedComment),
+                        micEStatusShortLabel(micEMsgCode, micEIsCustom));
         }
         if (formattedComment[0] == '\0' && hadTelemetry) {
             appendToken(formattedComment, sizeof(formattedComment), "[TLM]");
