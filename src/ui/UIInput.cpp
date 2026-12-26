@@ -139,6 +139,15 @@ static const char* getBeaconFailReason(const SystemState* st) {
     return "Fallo TX (ver Debug log)";
 }
 
+static const char* getManualBeaconOkToast(const SystemState* st) {
+    if (!st || (st->posSource == PositionSource::GPS_LIVE && st->gpsValid)) {
+        return "Baliza TX enviada";
+    }
+    return (st->posSource == PositionSource::MANUAL)
+               ? "Baliza TX (MANUAL)"
+               : "Baliza TX (ULT.GPS)";
+}
+
 void UIManager::pollKeyboard() {
     static uint32_t lastKbPollMs = 0;
     static uint32_t lastLockNoticeMs = 0;
@@ -455,7 +464,7 @@ void UIManager::handleCharInput(char c) {
                 showToast("Configura tu indicativo primero");
             } else if (_transport->sendPositionBeacon()) {
                 if (_audio) _audio->play(TonePattern::TX_CLICK);
-                showToast("Baliza TX enviada");
+                showToast(getManualBeaconOkToast(_state));
             } else {
                 showToast(getBeaconFailReason(_state));
             }
@@ -839,7 +848,7 @@ void UIManager::pollTrackball() {
                                 showToast("Configura tu indicativo primero");
                             } else if (_transport->sendPositionBeacon()) {
                                 if (_audio) _audio->play(TonePattern::TX_CLICK);
-                                showToast("Baliza TX enviada");
+                                showToast(getManualBeaconOkToast(_state));
                             } else {
                                 showToast(getBeaconFailReason(_state));
                             }
@@ -1018,7 +1027,14 @@ void UIManager::pollTouch() {
                             _editingSelector = false;
                             openChatInbox();
                         } else if (tx >= 134 && tx <= 186) {
-                            recordQsoStartTime();
+                            // Congelar hora de QSO desde el reloj superior solo en portada de EST. FIJA
+                            if (!_debugViewActive &&
+                                _currentView == ActiveView::MAIN_TRACKER &&
+                                _state->operatingMode == OperatingMode::FIXED &&
+                                !_stationActionModal && !_sosConfirmModal &&
+                                !_wifiScanModal && !_newChatModal) {
+                                recordQsoStartTime();
+                            }
                         } else if (tx >= 218 && tx <= 278 && !_editingSetting && !_editingSelector) {
                             cycleTransportMode();
                         }
@@ -1159,7 +1175,7 @@ void UIManager::pollTouch() {
                                     showToast("Configura tu indicativo primero");
                                 } else if (_transport->sendPositionBeacon()) {
                                     if (_audio) _audio->play(TonePattern::TX_CLICK);
-                                    showToast("Baliza TX enviada");
+                                    showToast(getManualBeaconOkToast(_state));
                                 } else {
                                     showToast(getBeaconFailReason(_state));
                                 }
@@ -1229,7 +1245,7 @@ void UIManager::pollTouch() {
                                     showToast("Configura tu indicativo primero");
                                 } else if (_transport->sendPositionBeacon()) {
                                     if (_audio) _audio->play(TonePattern::TX_CLICK);
-                                    showToast("Baliza TX enviada");
+                                    showToast(getManualBeaconOkToast(_state));
                                 } else {
                                     showToast(getBeaconFailReason(_state));
                                 }

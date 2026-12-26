@@ -29,6 +29,11 @@ static constexpr uint8_t kCadMaxBusyRetries = 4U;
 static constexpr uint32_t kBeaconRetryCooldownMs = 30000UL;    // Cooldown anti-rafaga ante fallo real TX
 static constexpr uint32_t kBeaconSosRetryCooldownMs = 15000UL;
 static constexpr uint32_t kBeaconSosWaitLogMs = 60000UL;       // Recordatorio periodico solo en SOS
+static constexpr uint32_t kInitialBeaconWaitMs = 8000UL;
+static constexpr uint32_t kInitialBeaconWifiGraceMs = 25000UL; // Margen para WiFi+APRS-IS en AUTO_HYBRID
+static constexpr uint32_t kFixedGpsPollGraceMs = 60000UL;      // Polling GPS en EST. FIJA antes de fallback
+static uint32_t s_fixedNoGpsSinceMs = 0;
+static uint8_t s_gpsWaitLogState = 0; // 0=ninguno, 1=movil sin GPS, 2=EST.FIJA poll 60s, 3=EST.FIJA fallback
 static char s_isLineBuf[256];
 static size_t s_isLineLen = 0;
 static bool s_isLineOverflow = false;
@@ -238,6 +243,12 @@ static bool isSendLineLocked(const char* line, SystemState* state) {
 
 static inline bool isRfOnlyAprsMode(TransportMode m) {
     return (m == TransportMode::LORA_ONLY || m == TransportMode::RF_WIFI_MAP);
+}
+
+static inline bool isLiveGpsPosition(const SystemState* state) {
+    return state && state->hasValidPosition &&
+           state->posSource == PositionSource::GPS_LIVE &&
+           state->gpsValid;
 }
 
 static const char* unavailableBeaconReason(const SystemState* state, bool radioReady) {
@@ -456,7 +467,7 @@ static bool wasRecentlySeenViaIgateRf(const char* call) {
 }
 
 static bool isAirbornePosition(const SystemState* state) {
-    if (!state || !state->hasValidPosition || state->posSource != PositionSource::GPS_LIVE) {
+    if (!isLiveGpsPosition(state)) {
         return false;
     }
     return (state->speedKmh > kAirborneSpeedKmh || state->altitudeM > kAirborneAltM);
@@ -1346,6 +1357,8 @@ bool TransportManager::begin(SemaphoreHandle_t spiMutex, SPIClass* spi,
     _lastBeaconWaitLogMs = 0;
     _beaconWaitActive = false;
     _beaconTrackInit = false;
+    s_fixedNoGpsSinceMs = 0;
+    s_gpsWaitLogState = 0;
     _lastScheduledTransport = _state->transportMode;
     _lastScheduledIsConn = false;
     _lastScheduledLoraEn = _state->loraEnabled;
@@ -1614,7 +1627,7 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
 
     // Rumbo/velocidad APRS (ccc/sss en grados/nudos) solo con GPS en vivo y en movimiento
     char csBuf[10] = "";
-    if (_state->posSource == PositionSource::GPS_LIVE &&
+    if (isLiveGpsPosition(_state) &&
         _state->operatingMode != OperatingMode::FIXED &&
         _state->speedKmh >= 4.0f) {
         int knots = (int)lroundf(_state->speedKmh / 1.852f);
@@ -1638,16 +1651,29 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
                  _batteryMv / 1000.0f, (unsigned)_state->batteryPct);
     }
 
+    // Etiqueta compacta cuando la posicion no proviene de GPS en vivo (solo si aplica)
+    const char* srcTag = "";
+    if (!isLiveGpsPosition(_state)) {
+        if (_state->posSource == PositionSource::MANUAL) {
+            srcTag = " [MAN]";
+        } else if (_state->posSource == PositionSource::GPS_LAST ||
+                   _state->posSource == PositionSource::GPS_LIVE) {
+            srcTag = " [LGPS]";
+        } else {
+            srcTag = " [NO-FIX]";
+        }
+    }
+
     int altFeet = (int)round(_state->altitudeM * 3.28084f);
     long altClamped = (long)constrain(altFeet, -999, 999999);
 
     char infoFull[148];
-    snprintf(infoFull, sizeof(infoFull), "=%s/%s%c%s/A=%06ld %s%s",
-             latStr.c_str(), lonStr.c_str(), sym, csBuf, altClamped, cmtBuf, batFull);
+    snprintf(infoFull, sizeof(infoFull), "=%s/%s%c%s/A=%06ld %s%s%s",
+             latStr.c_str(), lonStr.c_str(), sym, csBuf, altClamped, cmtBuf, srcTag, batFull);
 
     char infoCompact[88];
-    snprintf(infoCompact, sizeof(infoCompact), "=%s/%s%c%s/A=%06ld%s",
-             latStr.c_str(), lonStr.c_str(), sym, csBuf, altClamped, batShort);
+    snprintf(infoCompact, sizeof(infoCompact), "=%s/%s%c%s/A=%06ld%s%s",
+             latStr.c_str(), lonStr.c_str(), sym, csBuf, altClamped, srcTag, batShort);
 
     bool okRf = false;
     bool okIs = false;
@@ -1820,10 +1846,51 @@ void TransportManager::checkBeaconSchedule() {
         _lastScheduledLoraEn = _state->loraEnabled;
     }
 
-    if (_lastBeaconMs == 0 && now < 8000UL) return;
+    bool sendAsSos = _state->sosActive;
+    bool liveGps = isLiveGpsPosition(_state);
+
+    // Politica contextual de baliza automatica (variante practica):
+    // - SOS y MANUAL_FIXED siempre pueden emitir sin GPS_LIVE.
+    // - Modos moviles (CAMINAR/BICICLETA/CONDUCIR) exigen GPS_LIVE para evitar saltos a base.
+    // - EST. FIJA (AUTO_PRIO / LAST_GPS) hace polling GPS 60 s y luego degrada a fallback.
+    if (sendAsSos || _state->positionMode == PositionMode::MANUAL_FIXED || liveGps) {
+        s_fixedNoGpsSinceMs = 0;
+        s_gpsWaitLogState = 0;
+    } else if (_state->operatingMode == OperatingMode::FIXED) {
+        if (s_fixedNoGpsSinceMs == 0) {
+            s_fixedNoGpsSinceMs = (now == 0) ? 1UL : now;
+        }
+        if (now - s_fixedNoGpsSinceMs < kFixedGpsPollGraceMs) {
+            if (s_gpsWaitLogState != 2) {
+                s_gpsWaitLogState = 2;
+                DebugLog::log(DebugCat::SYS, false, "Baliza en espera: polling GPS (60s)");
+            }
+            return;
+        }
+        if (s_gpsWaitLogState != 3) {
+            s_gpsWaitLogState = 3;
+            DebugLog::log(DebugCat::SYS, false, "EST. FIJA sin GPS -> fallback pos");
+        }
+    } else {
+        s_fixedNoGpsSinceMs = 0;
+        if (s_gpsWaitLogState != 1) {
+            s_gpsWaitLogState = 1;
+            DebugLog::log(DebugCat::SYS, false, "Baliza en espera: sin GPS_LIVE");
+        }
+        return;
+    }
+
+    // Ventana de gracia inicial: 25 s en AUTO_HYBRID con WiFi ON para dejar conectar APRS-IS
+    // antes de quemar una baliza RF SF12; 8 s en el resto de modos o en SOS.
+    uint32_t initialWaitMs = (!sendAsSos &&
+                              _state->wifiEnabled &&
+                              _state->transportMode == TransportMode::AUTO_HYBRID &&
+                              !_state->aprsIsConnected)
+                                 ? kInitialBeaconWifiGraceMs
+                                 : kInitialBeaconWaitMs;
+    if (_lastBeaconMs == 0 && now < initialWaitMs) return;
 
     bool due = false;
-    bool sendAsSos = _state->sosActive;
     if (sendAsSos) {
         due = (_lastBeaconMs == 0 || (now - _lastBeaconMs >= 60000UL));
     } else if (!_state->smartBeaconing || _state->operatingMode == OperatingMode::FIXED) {

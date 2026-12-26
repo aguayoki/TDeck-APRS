@@ -2,7 +2,7 @@
 
 Hoja de ruta de desarrollo para **TDeck-APRS** en **LilyGO T-Deck Plus** (ESP32-S3, LoRa UHF 433 MHz, GPS, pantalla táctil, trackball, teclado QWERTY y MicroSD).
 
-* **Última pre-release publicada:** `v0.2.0-beta.1` *(anterior: `v0.1.0-beta.6`)*
+* **Última pre-release publicada:** `v0.2.0-beta.2` *(anterior: `v0.2.0-beta.1`)*
 * **Siguiente hito:** `v0.2.0` *(estable, tras validación en terreno)* → `v0.3.0` *(Modo Activador Agnóstico)*
 
 ---
@@ -21,8 +21,6 @@ Hoja de ruta de desarrollo para **TDeck-APRS** en **LilyGO T-Deck Plus** (ESP32-
 
 ## `v0.2.0-beta.1` *(Publicada — Núcleo RF, Energía, Mic-E y UX de Chat)*
 
-### Implementado en `v0.2.0-beta.1`
-
 * [x] **CAD (Listen-Before-Talk)** en `SX1262` ajustado para `SF12` (`4` intentos × `700–1200 ms`, *bypass* en SOS).
 * [x] **Rumbo y velocidad (`ccc/sss`)** en balizas TX con GPS en vivo (`>= 4 km/h`).
 * [x] **Guard de vuelo:** omite `WIDE1-1`/`WIDE2-1` si `velocidad > 200 km/h` o `altitud > 9000 m`.
@@ -36,13 +34,27 @@ Hoja de ruta de desarrollo para **TDeck-APRS** en **LilyGO T-Deck Plus** (ESP32-
 * [x] **Robustez en `MessageStore` y `ConfigManager`:** guard `gotSnap` en `rewriteHistoryToSd()`, coincidencia simétrica de `WHO-IS-`, `sanitizeCallsign()`/`trimInPlace()`, filtro `[A-Za-z0-9-]` en `SET_CALLSIGN`, validación de rangos y `sizeof(buf)` en `syncWithSd()`.
 * [x] **Release automatizado:** `-DENABLE_AUTO_DEBUG_LOG=0|1` en `scripts/set_version.py` y guard `defaults.h == tag` en `.github/workflows/release.yml`.
 
+---
+
+## `v0.2.0-beta.2` *(Publicada — Filtro GNSS, Política TX y Fix Reloj QSO)*
+
+### Implementado en `v0.2.0-beta.2`
+
+* [x] **Filtro GNSS en `src/main.cpp`:** exige `location.isUpdated() && isValid()`, `S >= 4`, `0.0 < HDOP <= 5.0`, frescura (`<= 2000/3000 ms`), altitud `[-500, 50000] m`, confirmación en `3` épocas (`700–5000 ms`), guard anti-salto (`> 1,0 km` a `> 350 km/h`, o `> 300 m` en `<= 10 s`), re-anclaje tras `3` épocas consistentes, referencia anti-salto desde `lastGps*` (evita falsos rechazos en `MANUAL_FIXED`), guardado inmediato del primer fix en NVS y logs `FIX` / `FIX reancla` / `FIX omit` con cooldown.
+* [x] **Prioridad `EST. FIJA + AUTO_PRIO` (`resolveActivePosition()`):** prefiere `GPS_LIVE > MANUAL > GPS_LAST` (solo fija `MANUAL` sobre GPS en `MANUAL_FIXED`) y restaura coordenadas desde `lastGps*` al volver a `GPS_LIVE`.
+* [x] **Política contextual de baliza automática (`TransportManager.cpp` + `UIInput.cpp`):** `SOS` y `MANUAL_FIXED` emiten siempre; modos móviles exigen `GPS_LIVE`; `EST. FIJA` (`AUTO_PRIO` / `LAST_GPS`) hace polling GPS `60 s` antes de degradar; gracia inicial Wi-Fi de `25 s` en `AUTO_HYBRID`; etiquetas `[MAN]` / `[LGPS]` / `[NO-FIX]` solo sin `GPS_LIVE` y toasts manuales (`Baliza TX (MANUAL)` / `Baliza TX (ULT.GPS)`).
+* [x] **Reloj QSO en barra superior solo en `EST. FIJA` (`UIInput.cpp`):** restringe el toque sobre el reloj (`tx = 134..186, ty <= 23`) a `ActiveView::MAIN_TRACKER` con `OperatingMode::FIXED` y sin `DebugView`/modales activos, evitando congelar la hora accidentalmente en otras vistas o modos móviles *(mantiene tecla `Q`, cabecera `ty = 24..45` en portada y `clearQsoStartTime()` sin cambios)*.
+
 ### Validación pendiente antes de `v0.2.0` estable
 
+* [x] **Arranque bajo techo en `EST. FIJA + AUTO_PRIO`** *(build `0.2.0-dev.20261226.g21fb7b5.d0025`)*: `polling GPS (60s)` → `WiFi OK` / `IS OK` sin quemar RF en `[12]` → `fallback pos` en `[62]` → `TX OK ... [MAN] USB` por APRS-IS.
+* [ ] **Prueba exterior del filtro GNSS:** primer fix `GPS_LIVE` (`S >= 4`, `HDOP <= 5.0`), rechazo `FIX omit` ante `S:3` o salto cinemático, y espera silenciosa en `CAMINAR` sin fix.
 * [ ] **Muestra real Mic-E RX** en terreno (handy/tracker comercial por RF o APRS-IS) y **guard de vuelo** (`> 200 km/h` o `> 9000 m`).
 * [ ] **Prueba de descarga real** sobre los umbrales de batería (`3450 mV` / `3300 mV`).
 * [ ] **Prueba manual de sanitización** en `SET_CALLSIGN` y `syncWithSd()` con espacios en `/config/tdeck.json`.
-* [ ] **Prueba end-to-end de `APSPOT`** (`usage`, `spots pota` o `APTEST`) vía APRS-IS / iGate con TX habilitado.
+* [ ] **Prueba end-to-end de `APSPOT` con spot real propio** *(verificado `APTEST` a `dev.pota.app` y confirmación de `CA3AHT-7` en `beta.1`)*.
 * [ ] **Evaluación UX del input dinámico (`size 2` ↔ `size 1` en `25 ↔ 26` car.):** validar comodidad en mano y descartar que el salto visual sin histéresis distraiga al editar *(posible regresión futura a `size 1` fijo)*.
+* [ ] **Reloj QSO en barra superior:** verificar que tocar el reloj congele la hora en portada de `EST. FIJA` y se ignore en `CAMINAR`/`BICICLETA`/`CONDUCIR`, `Mapa`, `Lista`, `Mensajes` y `Debug Log`.
 
 ---
 
@@ -53,7 +65,13 @@ Hoja de ruta de desarrollo para **TDeck-APRS** en **LilyGO T-Deck Plus** (ESP32-
 * [ ] **Constructor de baliza (`CHECK-IN` / `QRT`):** arma `customComment` compacto (`<= 50 car.`) con programa, referencia/cumbre, frecuencia y modo, con disparo manual inmediato con `GPS_LIVE` (crítico para verificación automática por APRS-IS en `VENTURAK` vía `aprs.fi`/`aprs.to`, ya que `EST. FIJA` baliza cada `600 s`).
 * [ ] **Mini-Log QSO en MicroSD (`/logs/`):** captura rápida con teclado QWERTY (`indicativo/alias`, `RST`, `QRG`/modo, hora `UTC` automática y nota) exportada en **`.adi` (ADIF)** y **`.csv`** legible (respaldo directo para confirmaciones manuales, p. ej. ventana de `7 días` en `VENTURAK`).
 * [ ] **Formulario guiado `APSPOT`** *(sobre el bot/preset ya añadido en `v0.2.0-beta.1`)*: armado de spots `! <Actividad> <Ref> <Freq MHz> <Modo> [Comentario]` (`WWFF`, `SOTA`, `POTA`, `SIOTA`; opción `APTEST`), historial reciente de referencias y consultas `spots <actividad> [modo] [n]` (`POTA`, `SOTA`, `WWFF`).
+* [ ] **Atajo GPS / posición fija en barra superior:** toque sobre el bloque GPS (`tx = 187..217, ty <= 23`, entre el reloj y la cápsula de transporte) para alternar **`AUTO_PRIO` ↔ `MANUAL_FIXED`** con indicador integrado junto al punto/satélites (diferenciando modo fijo sin solapar reloj ni cápsula; validar si `manualLat/Lon` está configurada) y guardado en NVS/SD.
 * [ ] **Refinamiento visual** del indicador TX/ACK en la cápsula de transporte y comentarios/estados rápidos seleccionables (con auto-retorno opcional desde menús estáticos tras `30 s`).
+
+### Portal Web y Estudio Web *(en paralelo al firmware)*
+
+* [ ] **Sitio web explicativo en GitHub Pages (`index.html` / landing):** portada clara orientada a usuarios nuevos (qué es TDeck-APRS, capturas, guía paso a paso de puesta en marcha, modos de transporte, mapa de controles, descargas/releases, FAQ y solución de problemas), con acceso directo al **Estudio Web**.
+* [ ] **Estudio Web mejorado y *stand-alone* (`tools/sd_preparer.html`):** conservar el archivo único autocontenido sin backend ni paso de compilación (utilizable tanto desde el enlace del sitio como abriéndolo localmente en Chrome/Brave/Edge), pulir su UX (navegación, validación de `tdeck.json`/`layers.json`, estado de MicroSD y flasheo USB-C) y dejar preparada la arquitectura para sumar `/refs/` (`v0.4.0`), rutas `.gpx` y sesiones `.adi`/`.csv` (`v0.5.0+`).
 
 ---
 

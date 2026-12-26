@@ -2,7 +2,7 @@
 
 Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 LoRa UHF, GPS, pantalla táctil, trackball y teclado QWERTY) acompañado de un **Estudio Web todo-en-uno** para flasheo por USB-C, configuración del equipo, gestión de capas (`/maps/layers.json`) y precarga/auditoría de mapas offline.
 
-* **Último release publicado:** `v0.2.0-beta.1` *(anterior: `v0.1.0-beta.6`)*
+* **Último release publicado:** `v0.2.0-beta.2` *(anterior: `v0.2.0-beta.1`)*
 * **Cambios y Hoja de Ruta:** [`CHANGELOG.md`](CHANGELOG.md) · [`docs/ROADMAP.md`](docs/ROADMAP.md)
 * **Estudio Web (Flasheo USB-C + Config + Mapas SD):** <https://aguayoki.github.io/TDeck-APRS/>
 * **Releases y Binarios Unificados:** <https://github.com/aguayoki/TDeck-APRS/releases>
@@ -166,13 +166,13 @@ python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
   * Muestra aviso claro cuando un filtro devuelve `0` estaciones, mantiene el **`Target`** siempre visible y tocable en el mapa y no afecta la tarjeta **Clima APRS (`WX`)** en `EST. FIJA`.
 * **Radio LoRa SX1262 Optimizada (`433.775 MHz`, `BW 125 kHz`, `SF12`, `CR 4/5`, `SW 0x12`):**
   * Activación de `RxBoostedGainMode`, switch de antena `DIO2`, límite de corriente `140 mA`, **CAD (`Listen-Before-Talk`)** para `SF12` (`4` intentos × `700–1200 ms`, *bypass* en SOS) y protección contra carreras Core 0/1 en `loopRadio()`.
-  * Balizas TX con **DTI `=`** (anuncian soporte de mensajería), rumbo/velocidad (`ccc/sss` con GPS en vivo y `>= 4 km/h`), **guard de vuelo** (omite `WIDE1-1`/`WIDE2-1` sobre `200 km/h` o `9000 m`), comentario completo cada `3` balizas RF y etiqueta `USB` o voltaje/`%`.
+  * Balizas TX con **DTI `=`** (anuncian soporte de mensajería), política contextual (**`SOS`/`MANUAL_FIXED`** emiten siempre; modos móviles exigen **`GPS_LIVE`**; **`EST. FIJA`** hace polling GPS `60 s` antes de degradar), gracia Wi-Fi de `25 s` en `AUTO_HYBRID`, rumbo/velocidad (`ccc/sss` con GPS en vivo y `>= 4 km/h`), **guard de vuelo** (omite `WIDE1-1`/`WIDE2-1` sobre `200 km/h` o `9000 m`), comentario completo cada `3` balizas RF, etiqueta `[MAN]`/`[LGPS]`/`[NO-FIX]` solo sin `GPS_LIVE` y `USB` o voltaje/`%`.
   * Decodificación de posiciones **sin compresión**, **comprimidas Base-91**, **Mic-E en RX** (`'`, `` ` ``, `0x1C`, `0x1D`, altitud `XXX}`, `[EMERG]` y estados cortos), **objetos** (`;`), estaciones **`WX`** y **tráfico de terceros (`DTI '}'`)** con filtro **anti-eco `TCPIP`** (protege `s_rfHeard` y omite `ACK` RF redundante cuando APRS-IS está activo). Silencia en `DebugLog` los DTIs válidos sin posición (`>`, `<`, `T`, `?`, `#`, `*`).
 * **Comentarios Legibles en Estaciones, Mapa y Portada:**
   * **Estaciones WX (`_`):** parser secuencial estricto que convierte temperatura (incl. negativas, `C`), humedad (`%`, `h00 → 100%`), presión (`hPa`, 5 dígitos), viento (`V:..k`), ráfaga (`R:..k`), lluvia (`L1`/`L24`/`Ll`), nieve 24 h (`N:..cm`) y marcadores faltantes (`.` / `_`), incluso en tramas **Base-91** con prefijo `.../...`. Omite códigos de equipo pegados (`eMB50`, `X1d`) conservando comentarios humanos como `LoRa` o `iGate`.
   * **Móviles, fijas y limpieza:** convierte altitud `/A=`, Base-91 y Mic-E (`XXX}`) a metros, rumbo/velocidad (`ccc/sss` en nudos, Base-91 y Mic-E) a `km/h` + cardinal, `PHG`/`RNG` a formato compacto, pliega **caracteres latinos** (UTF-8 / ISO-8859-1 / Windows-1252 → ASCII 7 bits vía `foldLatinToAscii()`), elimina extensiones DAO (`!wXX!`/`!Wdd!`) y sustituye bloques de telemetría Base-91 (`|...|`) aislados por `[TLM]`.
   * **Debug Log intacto:** las tramas crudas originales se siguen registrando sin alterar en `DebugLog`.
-* **GPS Multi-Revisión (`9600` / `38400 bps`):** Auto-detección con ventana extendida de **6 segundos** por velocidad y limpieza de búfer RX (compatible tanto con lotes anteriores como con T-Deck Plus recientes que operan a `38400 bps`), además de selección fija en Configuración.
+* **GPS Multi-Revisión (`9600` / `38400 bps`) y Filtro GNSS:** Auto-detección con ventana extendida de **6 segundos** por velocidad y limpieza de búfer RX (compatible con T-Deck Plus de `9600` y `38400 bps`). Filtra fixes degradados exigiendo `location.isUpdated() && isValid()`, **`S >= 4`**, **`0.0 < HDOP <= 5.0`**, frescura (`<= 2000/3000 ms`), altitud `[-500, 50000] m`, confirmación en `3` épocas (`700–5000 ms`) y guard anti-salto cinemático (`> 1,0 km` a `> 350 km/h`, o `> 300 m` en `<= 10 s`) con re-anclaje en `3` épocas desde `lastGps*`. En `EST. FIJA + AUTO_PRIO` prioriza `GPS_LIVE > MANUAL > GPS_LAST`.
 * **Mensajería APRS Estándar con Confirmación (`ACK`/`REJ`), Backoff Diferenciado y Soporte de Bots:** Tramas con doble dos puntos (`::DEST     :texto{seq`), validación estricta de `ACK`/`REJ` y `msgId`, **deduplicación entrante de `10 min` por `(peer, msgId, text)`** (omitiendo `ACK` RF redundante en ecos `TCPIP` si APRS-IS está activo), **backoff dinámico diferenciado** (`35/70/120 s` con gap `2 s` en APRS-IS puro; **`60/120/180 s` con gap `8 s`** en rutas RF/iGate), **cola anticolisión para ACKs por RF (`1,5 s`)**, avance de secuencia coprimo (`+17` en `MessageStore.cpp`), filtro `g/<activo>[/<base>][/<raíz>]` en APRS-IS y coincidencia por raíz/prefijos (incl. `WHO-IS-`), bandeja persistente en MicroSD (`/msgs/history.tsv` con escritura atómica `.tmp` + `rename` y guard `gotSnap`), acceso directo a bots (`CA2RXU-15`, `CA3EAP-12`, `SMSGTE`, `WXBOT`, `WHO-IS`, `ANSRVR`, `APSPOT` y prefijos `WXBOT-`, `SMSGTE-`, `ANSRVR-`, `WHO-IS-`, `APSPOT-`), presets rápidos (**`APRSThursday`** y **`APSPOT`** `! POTA REF 146.520 FM APTEST`), **cursor vertical navegable** con trackball (`75 ms`) o toque directo en la caja de texto (y en cabecera de destinatario), **borradores por chat (`8` slots LRU en RAM, marca `Borr:` en bandeja)**, **salto de línea por palabras (*word-wrap*)** en globos (`46` car./línea) e input (`50` car./línea), **tipografía dinámica** (`size 2` hasta `25` car. / `size 1` hasta `65` car., *en evaluación UX*), contador/bloqueo de `65 car.` sin fuga a atajos globales, plegado latino a ASCII limpio, aprendizaje dinámico de `canMessage` y bloqueo contextual **`SIN MSG`** para estaciones con `!canMessage`.
 * **Roaming Wi-Fi y Escaneo Mejorado (Hotspot iPhone):**
   * Roaming *round-robin* real entre los 3 slots (`offset = 1..3`) con `WiFi.disconnect(false)` al cambiar de red, traza `WiFi try R<n> <ssid>` y compresión de spam sin red (`12 s` × `6` intentos, luego `25 s` y resumen cada `5 min`).
@@ -201,8 +201,8 @@ python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
 | **Debug Log** | **`D`** / **Menú → `6. Debug Log`** | Abre terminal de radio/IS/GPS/SYS (fuera del chat). |
 | **Capturar Pantalla** | **`P`** | Guarda captura `320×240` en `/screenshots/scr_XXXX.bmp` en la MicroSD. |
 | **Luz del Teclado** | **`Alt + B`** | Control nativo por hardware del coprocesador del teclado QWERTY. |
-| **Transmitir Baliza** | **`T`** | Envía inmediatamente una baliza de posición por los canales activos. |
-| **Registrar Inicio QSO** | **`Q`** o tocar reloj superior | Marca la hora UTC/Local de inicio de contacto en portada. |
+| **Transmitir Baliza** | **`T`** | Envía inmediatamente una baliza de posición por los canales activos *(indica `(MANUAL)` o `(ULT.GPS)` si no hay `GPS_LIVE`)*. |
+| **Registrar Inicio QSO** | **`Q`** / **tocar reloj superior** *(solo portada `EST. FIJA`)* | Marca la hora UTC/Local de inicio de contacto en portada. |
 | **Cancelar Target** | **`X`** o tocar etiqueta `TGT` | Detiene el seguimiento activo hacia una estación objetivo. |
 | **Apagar Pantalla** | **`Z`** | Pone el panel TFT en reposo (backlight PWM `0`) manteniendo activas las radios *(fuera del chat; en Mensajería sal con `ESC` → `Z` o espera el timeout)*. |
 | **Despertar Pantalla** | **Clic Trackball** / toque / cualquier tecla | Enciende el backlight al instante desde reposo sin escribir ni accionar botones en la vista activa *(ideal dentro de Mensajería)*. |
@@ -221,7 +221,7 @@ python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
 │   ├── pages.yml               # Despliegue del Estudio Web + firmware/latest.json en Pages
 │   └── release.yml             # Guard de versión (defaults.h == tag) y publicación en Releases
 ├── docs/
-│   └── ROADMAP.md              # Hoja de ruta pública (beta.6 -> v0.2.0-beta.1 -> Modo Activador -> /refs/ -> v0.5.0+)
+│   └── ROADMAP.md              # Hoja de ruta pública (beta.6 -> beta.1 -> beta.2 -> Modo Activador -> /refs/ -> v0.5.0+)
 ├── include/
 │   ├── defaults.h              # Versión base (FW_VERSION), LoRa SF12 y paths RF por defecto
 │   ├── pin_config.h            # Mapa de pines hardware LilyGO T-Deck Plus
@@ -232,7 +232,7 @@ python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
 │   └── merge_bin.py            # Script post-build PlatformIO para generar imagen 0x0
 ├── CHANGELOG.md                # Historial de cambios por versión
 ├── src/
-│   ├── main.cpp                # Inicialización, log RST, tareas FreeRTOS (Core 0/1) y bucle GPS
+│   ├── main.cpp                # Inicialización, log RST, tareas FreeRTOS (Core 0/1) y filtro GNSS
 │   ├── core/                   # ConfigManager, MessageStore (/msgs/history.tsv), AudioManager y DebugLog (AutoLog+RTC)
 │   ├── maps/                   # MapManager (layers.json, escritura atómica RGB565 y filtro anti-403 OSM)
 │   ├── radio/                  # TransportManager (SX1262 RadioLib, s_netMutex APRS-IS y parser WX/APRS)
@@ -253,7 +253,7 @@ git clone https://github.com/aguayoki/TDeck-APRS.git
 cd TDeck-APRS
 
 # Opción A: compilar la última pre-release publicada (recomendado para uso normal)
-git checkout v0.2.0-beta.1
+git checkout v0.2.0-beta.2
 
 # Opción B: compilar el último estado de desarrollo en main
 # git checkout main
@@ -265,7 +265,7 @@ El script pre-build `scripts/set_version.py` asigna automáticamente `FW_VERSION
 
 | Origen del código | `FW_VERSION` compilada | `AutoLog` SD + RTC |
 | :--- | :--- | :---: |
-| Tag exacto limpio (`git checkout v0.2.0-beta.1`) | `0.2.0-beta.1` | `ON` (`-beta`) |
+| Tag exacto limpio (`git checkout v0.2.0-beta.2`) | `0.2.0-beta.2` | `ON` (`-beta`) |
 | Tag estable o RC limpio (`v0.2.0`, `v1.0.0-rc.1`) | `0.2.0` / `1.0.0-rc.1` | `OFF` *(excluido)* |
 | Commit limpio en `main` sin tag | `<core>-dev.YYYYMMDD.g<hash>` | `ON` (`-dev`) |
 | Árbol con cambios sin commitear | `<core>-dev.YYYYMMDD.g<hash>.d<HHMM>` | `ON` (`-dev`) |
@@ -281,8 +281,8 @@ Al finalizar, PlatformIO ejecutará automáticamente `scripts/merge_bin.py` y de
 
 La hoja de ruta completa está disponible en [`docs/ROADMAP.md`](docs/ROADMAP.md). Los próximos hitos principales son:
 
-* **`v0.2.0-beta.1` *(publicada — validación en terreno hacia `v0.2.0` estable)*:** Núcleo RF y mensajería (CAD `SF12`, rumbo/velocidad `ccc/sss`, guard de vuelo `WIDE1-1`, comentario cada `3` balizas RF + `V/%`/`USB`, protección de batería crítica, compresión de spam Wi-Fi, balizas `=`, anti-eco `TCPIP`, plegado latino a ASCII, Mic-E RX, presets `APRSThursday` + **`APSPOT`** `POTA`, contador/bloqueo de `65 car.`, cursor TB/táctil, *word-wrap*, `8` borradores LRU y tipografía dinámica `size 2/size 1`).
-* **`v0.3.0`:** **Modo Activador Agnóstico** en terreno (perfil temporal con programa, referencia opcional, `QRG`/modo, símbolo y bloqueo de SSID; constructor de baliza `CHECK-IN`/`QRT`; Mini-Log QSO en `/logs/` `.adi`/`.csv`; formulario guiado `APSPOT` para `WWFF`/`SOTA`/`POTA`/`SIOTA`) y mejoras de UX.
+* **`v0.2.0-beta.2` *(publicada — validación en terreno hacia `v0.2.0` estable)*:** Suma sobre `beta.1` el filtro GNSS (`S >= 4`, `HDOP <= 5.0`, `3` épocas, anti-salto), prioridad `EST. FIJA + AUTO_PRIO` (`GPS_LIVE > MANUAL > GPS_LAST`), política contextual de baliza automática, gracia Wi-Fi de `25 s`, etiquetas `[MAN]`/`[LGPS]`/`[NO-FIX]` y restricción del toque sobre el reloj QSO a portada de `EST. FIJA`.
+* **`v0.3.0`:** **Modo Activador Agnóstico** en terreno (perfil temporal con programa, referencia opcional, `QRG`/modo, símbolo y bloqueo de SSID; constructor de baliza `CHECK-IN`/`QRT`; Mini-Log QSO en `/logs/` `.adi`/`.csv`; formulario guiado `APSPOT`), atajo GPS/posición fija en barra superior y **Portal Web explicativo + Estudio Web *stand-alone***.
 * **`v0.4.0`:** **Catálogo offline opcional (`/refs/`)** de esquema genérico (`ref` opcional) para programas `*OTA` y cumbres locales (compatible con CSV propio, p. ej. **`VENTURAK`**) con búsqueda por cercanía y `Target` directo.
 * **`v0.5.0+`:** Grabación y exportación de rutas **`.gpx`** (útiles para expediciones `VENTURAK`), gestión de logs en Estudio Web, modo **`iGate RX`** en `EST. FIJA` y cliente **Winlink (`WLNK-1`)**.
 

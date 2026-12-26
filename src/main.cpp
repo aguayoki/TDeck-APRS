@@ -4,6 +4,7 @@
 #include <Wire.h>
 #include <TinyGPSPlus.h>
 #include <ctime>
+#include <cmath>
 #include <esp_system.h>
 #include <esp_sleep.h>
 #include <esp_heap_caps.h>
@@ -114,25 +115,223 @@ void formatLocalTimeFromUtc(int hourUtc, int minUtc, int8_t offsetHours, char* o
     snprintf(out, len, "%02d:%02d", localH, minUtc);
 }
 
+static constexpr uint32_t kGpsMinSatellites = 4U;
+static constexpr double   kGpsMaxHdop = 5.0;
+static constexpr uint32_t kGpsMaxDataAgeMs = 2000UL;
+static constexpr uint32_t kGpsMaxMetaAgeMs = 3000UL;
+static constexpr double   kGpsConfirmDistKm = 0.25;           // 250 m max entre lecturas consecutivas
+static constexpr uint32_t kGpsConfirmMinGapMs = 700UL;        // Evita contar RMC+GGA del mismo segundo como 2 fixes
+static constexpr uint32_t kGpsConfirmMaxGapMs = 5000UL;       // <= 5 s entre lecturas de confirmacion
+static constexpr uint8_t  kGpsConfirmCount = 3U;              // 3 epocas consistentes para fijar / re-anclar
+static constexpr double   kGpsJumpMinDistKm = 1.0;            // Umbral minimo para evaluar velocidad implicita
+static constexpr double   kGpsMaxSpeedKmh = 350.0;            // Tope anti-teleport en operacion normal
+static constexpr float    kGpsMaxAltJumpM = 300.0f;           // Salto vertical maximo en ventana corta
+static constexpr uint32_t kGpsAltJumpWindowMs = 10000UL;      // 10 s
+static constexpr float    kGpsMinAltM = -500.0f;
+static constexpr float    kGpsMaxAltM = 50000.0f;             // Permite globos >9000 m (guard de vuelo)
+static constexpr uint32_t kGpsQualityLogCooldownMs = 60000UL; // 1 aviso/min bajo techo con S<4 o HDOP alto
+static constexpr uint32_t kGpsJumpLogCooldownMs = 10000UL;    // 1 aviso/10 s ante salto cinematico
+
+struct GnssCandidate {
+    double lat;
+    double lon;
+    float altM;
+    bool hasAlt;
+    uint32_t lastMs;
+    uint8_t count;
+};
+
+struct GnssFilterState {
+    GnssCandidate initCand;
+    GnssCandidate jumpCand;
+    bool hasAcceptedAlt;
+    float lastAcceptedAltM;
+    uint32_t lastQualityLogMs;
+    uint32_t lastJumpLogMs;
+};
+
+enum class GnssFixAction : uint8_t {
+    IGNORE_STALE_META = 0, // Falta metadata fresca (ej. RMC antes del primer GGA)
+    REJECT_QUALITY,
+    PENDING_CONFIRM,
+    REJECT_JUMP,
+    ACCEPT,
+    REANCHOR
+};
+
+struct GnssEvalResult {
+    GnssFixAction action;
+    bool useAlt;
+    bool isAltJump;
+    double distKm;
+    double dtSec;
+    double impliedKmh;
+    float altDeltaM;
+};
+
+static GnssFilterState s_gnssFilter{};
+
+static double gnssDistanceKm(double lat1, double lon1, double lat2, double lon2) {
+    double dLat = radians(lat2 - lat1);
+    double dLon = radians(lon2 - lon1);
+    double a = sin(dLat / 2.0) * sin(dLat / 2.0) +
+               cos(radians(lat1)) * cos(radians(lat2)) *
+               sin(dLon / 2.0) * sin(dLon / 2.0);
+    if (a < 0.0) a = 0.0;
+    if (a > 1.0) a = 1.0;
+    return 6371.0 * 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
+}
+
+static bool advanceGnssCandidate(GnssCandidate& cand, double lat, double lon,
+                                 bool hasAlt, float altM, uint32_t now) {
+    bool restart = (cand.count == 0) ||
+                   ((uint32_t)(now - cand.lastMs) > kGpsConfirmMaxGapMs) ||
+                   (gnssDistanceKm(cand.lat, cand.lon, lat, lon) > kGpsConfirmDistKm) ||
+                   (hasAlt && cand.hasAlt && fabsf(altM - cand.altM) > kGpsMaxAltJumpM);
+    if (restart) {
+        cand.lat = lat;
+        cand.lon = lon;
+        cand.altM = altM;
+        cand.hasAlt = hasAlt;
+        cand.lastMs = now;
+        cand.count = 1U;
+        return false;
+    }
+
+    if ((uint32_t)(now - cand.lastMs) < kGpsConfirmMinGapMs) {
+        return false; // Misma epoca de 1 Hz (ej. par RMC + GGA)
+    }
+
+    cand.lat = lat;
+    cand.lon = lon;
+    cand.altM = altM;
+    cand.hasAlt = hasAlt;
+    cand.lastMs = now;
+    if (cand.count < 255U) cand.count++;
+    return (cand.count >= kGpsConfirmCount);
+}
+
+static GnssEvalResult evaluateGnssFix(GnssFilterState& st, uint32_t now,
+                                      double cLat, double cLon, uint32_t locAgeMs,
+                                      bool satsValid, uint32_t sats, uint32_t satsAgeMs,
+                                      bool hdopValid, double hdop, uint32_t hdopAgeMs,
+                                      bool altValid, float altM, uint32_t altAgeMs,
+                                      bool gpsCurrentlyValid, double refLat, double refLon,
+                                      uint32_t refFixMs) {
+    GnssEvalResult res{};
+    res.action = GnssFixAction::REJECT_QUALITY;
+
+    if (!std::isfinite(cLat) || !std::isfinite(cLon) ||
+        cLat < -90.0 || cLat > 90.0 || cLon < -180.0 || cLon > 180.0 ||
+        (fabs(cLat) < 0.001 && fabs(cLon) < 0.001) ||
+        locAgeMs > kGpsMaxDataAgeMs) {
+        st.initCand.count = 0;
+        st.jumpCand.count = 0;
+        return res;
+    }
+
+    // Si RMC llego antes del primer GGA (metadata aun ausente/vencida), omitir sin reiniciar estado
+    if (!satsValid || satsAgeMs > kGpsMaxMetaAgeMs ||
+        !hdopValid || hdopAgeMs > kGpsMaxMetaAgeMs) {
+        res.action = GnssFixAction::IGNORE_STALE_META;
+        return res;
+    }
+
+    bool freshAlt = altValid && (altAgeMs <= kGpsMaxMetaAgeMs);
+    if (freshAlt && (!std::isfinite(altM) || altM < kGpsMinAltM || altM > kGpsMaxAltM)) {
+        st.initCand.count = 0;
+        st.jumpCand.count = 0;
+        return res;
+    }
+    res.useAlt = freshAlt;
+
+    if (sats < kGpsMinSatellites || !std::isfinite(hdop) || hdop <= 0.0 || hdop > kGpsMaxHdop) {
+        st.initCand.count = 0;
+        st.jumpCand.count = 0;
+        return res;
+    }
+
+    if (!gpsCurrentlyValid) {
+        st.jumpCand.count = 0;
+        if (advanceGnssCandidate(st.initCand, cLat, cLon, freshAlt, altM, now)) {
+            st.initCand.count = 0;
+            res.action = GnssFixAction::ACCEPT;
+            return res;
+        }
+        res.action = GnssFixAction::PENDING_CONFIRM;
+        return res;
+    }
+
+    double dKm = gnssDistanceKm(refLat, refLon, cLat, cLon);
+    uint32_t dtMs = (uint32_t)(now - refFixMs);
+    double dtSec = (dtMs >= 1000UL) ? ((double)dtMs / 1000.0) : 1.0;
+    double impliedKmh = dKm / (dtSec / 3600.0);
+    float altDeltaM = (freshAlt && st.hasAcceptedAlt) ? (altM - st.lastAcceptedAltM) : 0.0f;
+
+    bool posJump = (dKm > kGpsJumpMinDistKm) && (impliedKmh > kGpsMaxSpeedKmh);
+    bool altJump = freshAlt && st.hasAcceptedAlt &&
+                   (dtMs <= kGpsAltJumpWindowMs) && (fabsf(altDeltaM) > kGpsMaxAltJumpM);
+
+    res.distKm = dKm;
+    res.dtSec = dtSec;
+    res.impliedKmh = impliedKmh;
+    res.altDeltaM = altDeltaM;
+    res.isAltJump = (!posJump && altJump);
+
+    if (posJump || altJump) {
+        if (advanceGnssCandidate(st.jumpCand, cLat, cLon, freshAlt, altM, now)) {
+            st.jumpCand.count = 0;
+            res.action = GnssFixAction::REANCHOR;
+            return res;
+        }
+        res.action = GnssFixAction::REJECT_JUMP;
+        return res;
+    }
+
+    st.jumpCand.count = 0;
+    res.action = GnssFixAction::ACCEPT;
+    return res;
+}
+
+static void resetGnssFilterOnLoss(GnssFilterState& st) {
+    st.initCand.count = 0;
+    st.jumpCand.count = 0;
+    st.hasAcceptedAlt = false;
+    st.lastAcceptedAltM = 0.0f;
+}
+
 void resolveActivePosition() {
     bool useLive = false;
     bool useLast = false;
     bool useManual = false;
 
-    if (sysState.operatingMode == OperatingMode::FIXED || sysState.positionMode == PositionMode::MANUAL_FIXED) {
-        if (fabs(sysState.manualLat) > 0.001 || fabs(sysState.manualLon) > 0.001) useManual = true;
+    bool hasManual = (fabs(sysState.manualLat) > 0.001 || fabs(sysState.manualLon) > 0.001);
+
+    if (sysState.positionMode == PositionMode::MANUAL_FIXED) {
+        if (hasManual) useManual = true;
         else if (sysState.gpsValid) useLive = true;
         else if (sysState.hasLastGps) useLast = true;
     } else if (sysState.positionMode == PositionMode::LAST_GPS) {
         if (sysState.gpsValid) useLive = true;
         else if (sysState.hasLastGps) useLast = true;
+    } else if (sysState.operatingMode == OperatingMode::FIXED) {
+        // EST. FIJA + AUTO_PRIO: prefiere GPS_LIVE; sin fix usa MANUAL (y no LAST_GPS viejo)
+        // para el fallback de 60 s en TransportManager::checkBeaconSchedule().
+        if (sysState.gpsValid) useLive = true;
+        else if (hasManual) useManual = true;
+        else if (sysState.hasLastGps) useLast = true;
     } else {
         if (sysState.gpsValid) useLive = true;
         else if (sysState.hasLastGps) useLast = true;
-        else if (fabs(sysState.manualLat) > 0.001 || fabs(sysState.manualLon) > 0.001) useManual = true;
+        else if (hasManual) useManual = true;
     }
 
     if (useLive) {
+        if (sysState.posSource != PositionSource::GPS_LIVE && sysState.hasLastGps) {
+            sysState.lat = sysState.lastGpsLat;
+            sysState.lon = sysState.lastGpsLon;
+            sysState.altitudeM = sysState.lastGpsAltM;
+        }
         sysState.hasValidPosition = true;
         sysState.posSource = PositionSource::GPS_LIVE;
     } else if (useLast) {
@@ -393,33 +592,98 @@ void loop() {
             sysState.nmeaSentences++;
             sysState.lastNmeaMs = millis();
 
-            if (gps.location.isValid() &&
-                (fabs(gps.location.lat()) > 0.001 || fabs(gps.location.lng()) > 0.001)) {
-                sysState.gpsValid = true;
-                sysState.lastGpsFixMs = millis();
-                sysState.lat = gps.location.lat();
-                sysState.lon = gps.location.lng();
-                sysState.altitudeM = gps.altitude.meters();
-                sysState.speedKmh = (gps.speed.kmph() >= 1.5f) ? gps.speed.kmph() : 0.0f;
-                sysState.courseDeg = gps.course.deg();
-                if (sysState.speedKmh >= 3.0f) {
-                    sysState.lastValidHeading = sysState.courseDeg;
-                }
-                sysState.satellites = gps.satellites.value();
+            if (gps.satellites.isUpdated() && gps.satellites.isValid()) {
+                uint32_t sVal = gps.satellites.value();
+                sysState.satellites = (uint8_t)((sVal > 255U) ? 255U : sVal);
+            }
 
-                if (!gpsFixLogged) {
-                    gpsFixLogged = true;
-                    DebugLog::logf(DebugCat::GPS, false, "FIX %.4f,%.4f S:%d",
-                                   sysState.lat, sysState.lon, sysState.satellites);
-                }
+            if (gps.location.isUpdated() && gps.location.isValid()) {
+                uint32_t gpsNow = millis();
+                double cLat = gps.location.lat();
+                double cLon = gps.location.lng();
+                uint32_t locAgeMs = gps.location.age();
+                bool satsValid = gps.satellites.isValid();
+                uint32_t satsVal = satsValid ? gps.satellites.value() : 0U;
+                uint32_t satsAgeMs = gps.satellites.age();
+                bool hdopValid = gps.hdop.isValid();
+                double hdopVal = hdopValid ? gps.hdop.hdop() : 99.9;
+                uint32_t hdopAgeMs = gps.hdop.age();
+                bool altValid = gps.altitude.isValid();
+                float altVal = altValid ? (float)gps.altitude.meters() : 0.0f;
+                uint32_t altAgeMs = gps.altitude.age();
 
-                sysState.hasLastGps = true;
-                sysState.lastGpsLat = sysState.lat;
-                sysState.lastGpsLon = sysState.lon;
-                sysState.lastGpsAltM = sysState.altitudeM;
-                if (millis() - lastGpsNvsSaveMs > 300000) {
-                    lastGpsNvsSaveMs = millis();
-                    configMgr.save(sysState);
+                double refLat = sysState.hasLastGps ? sysState.lastGpsLat : sysState.lat;
+                double refLon = sysState.hasLastGps ? sysState.lastGpsLon : sysState.lon;
+                GnssEvalResult ev = evaluateGnssFix(
+                    s_gnssFilter, gpsNow,
+                    cLat, cLon, locAgeMs,
+                    satsValid, satsVal, satsAgeMs,
+                    hdopValid, hdopVal, hdopAgeMs,
+                    altValid, altVal, altAgeMs,
+                    sysState.gpsValid, refLat, refLon, sysState.lastGpsFixMs);
+
+                if (ev.action == GnssFixAction::ACCEPT || ev.action == GnssFixAction::REANCHOR) {
+                    sysState.gpsValid = true;
+                    sysState.lastGpsFixMs = gpsNow;
+                    sysState.lat = cLat;
+                    sysState.lon = cLon;
+                    if (ev.useAlt) {
+                        sysState.altitudeM = altVal;
+                        s_gnssFilter.hasAcceptedAlt = true;
+                        s_gnssFilter.lastAcceptedAltM = altVal;
+                    }
+                    if (gps.speed.isValid() && gps.speed.age() <= kGpsMaxMetaAgeMs) {
+                        float sp = (float)gps.speed.kmph();
+                        sysState.speedKmh = (sp >= 1.5f) ? sp : 0.0f;
+                    } else {
+                        sysState.speedKmh = 0.0f;
+                    }
+                    if (gps.course.isValid() && gps.course.age() <= kGpsMaxMetaAgeMs) {
+                        sysState.courseDeg = (float)gps.course.deg();
+                        if (sysState.speedKmh >= 3.0f) {
+                            sysState.lastValidHeading = sysState.courseDeg;
+                        }
+                    }
+                    sysState.satellites = (uint8_t)((satsVal > 255U) ? 255U : satsVal);
+
+                    if (ev.action == GnssFixAction::REANCHOR) {
+                        DebugLog::logf(DebugCat::GPS, false, "FIX reancla %.4f,%.4f S:%u H:%.1f A:%.0fm",
+                                       sysState.lat, sysState.lon, (unsigned)sysState.satellites,
+                                       hdopVal, sysState.altitudeM);
+                    } else if (!gpsFixLogged) {
+                        gpsFixLogged = true;
+                        DebugLog::logf(DebugCat::GPS, false, "FIX %.4f,%.4f S:%u H:%.1f A:%.0fm",
+                                       sysState.lat, sysState.lon, (unsigned)sysState.satellites,
+                                       hdopVal, sysState.altitudeM);
+                    }
+
+                    sysState.hasLastGps = true;
+                    sysState.lastGpsLat = sysState.lat;
+                    sysState.lastGpsLon = sysState.lon;
+                    sysState.lastGpsAltM = sysState.altitudeM;
+                    if (lastGpsNvsSaveMs == 0 || (gpsNow - lastGpsNvsSaveMs > 300000UL)) {
+                        lastGpsNvsSaveMs = (gpsNow == 0) ? 1UL : gpsNow;
+                        configMgr.save(sysState);
+                    }
+                } else if (ev.action == GnssFixAction::REJECT_QUALITY) {
+                    if (s_gnssFilter.lastQualityLogMs == 0 ||
+                        (gpsNow - s_gnssFilter.lastQualityLogMs >= kGpsQualityLogCooldownMs)) {
+                        s_gnssFilter.lastQualityLogMs = (gpsNow == 0) ? 1UL : gpsNow;
+                        DebugLog::logf(DebugCat::GPS, false, "FIX omit S:%u H:%.1f A:%.0fm",
+                                       (unsigned)satsVal, hdopVal, altVal);
+                    }
+                } else if (ev.action == GnssFixAction::REJECT_JUMP) {
+                    if (s_gnssFilter.lastJumpLogMs == 0 ||
+                        (gpsNow - s_gnssFilter.lastJumpLogMs >= kGpsJumpLogCooldownMs)) {
+                        s_gnssFilter.lastJumpLogMs = (gpsNow == 0) ? 1UL : gpsNow;
+                        if (ev.isAltJump) {
+                            DebugLog::logf(DebugCat::GPS, false, "FIX omit alt %+.0fm/%.0fs",
+                                           ev.altDeltaM, ev.dtSec);
+                        } else {
+                            DebugLog::logf(DebugCat::GPS, false, "FIX omit salto %.1fkm/%.0fs (%.0fkm/h)",
+                                           ev.distKm, ev.dtSec, ev.impliedKmh);
+                        }
+                    }
                 }
             }
             if (gps.time.isValid() && gps.date.isValid()) {
@@ -434,14 +698,20 @@ void loop() {
         }
     }
 
-    if (sysState.gpsValid && (millis() - sysState.lastGpsFixMs > 5000)) {
+    uint32_t loopNow = millis();
+    if (sysState.gpsValid && (loopNow - sysState.lastGpsFixMs > 5000UL)) {
         sysState.gpsValid = false;
         sysState.speedKmh = 0.0f;
-        sysState.satellites = 0;
+        resetGnssFilterOnLoss(s_gnssFilter);
+        if (loopNow - sysState.lastNmeaMs > 5000UL) {
+            sysState.satellites = 0;
+        }
         if (gpsFixLogged) {
             gpsFixLogged = false;
             DebugLog::log(DebugCat::GPS, true, "FIX perdido");
         }
+    } else if (!sysState.gpsValid && (loopNow - sysState.lastNmeaMs > 5000UL)) {
+        sysState.satellites = 0;
     }
 
     resolveActivePosition();

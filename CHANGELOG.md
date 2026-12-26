@@ -6,10 +6,30 @@ La hoja de ruta y próximos hitos están en [`docs/ROADMAP.md`](docs/ROADMAP.md)
 ## [Unreleased]
 
 ### Pendiente de validación en terreno antes de `v0.2.0` estable
+- **GPS:** prueba exterior del filtro GNSS (primer fix `GPS_LIVE` con `S >= 4`, `HDOP <= 5.0`, rechazo `FIX omit` ante `S:3` o salto cinemático, y espera silenciosa en `CAMINAR` sin fix).
 - **Radio:** muestra real de **Mic-E** en RX (`'`, `` ` ``, `0x1C`, `0x1D`) y **guard de vuelo** (`> 200 km/h` o `> 9000 m`).
 - **Energía:** prueba de descarga real sobre los umbrales `3450 mV` (Wi-Fi OFF) y `3300 mV` (*deep sleep*).
 - **Config:** verificación manual de sanitización en `SET_CALLSIGN` y `syncWithSd()` con espacios en `/config/tdeck.json`.
-- **Mensajería / UX:** pruebas de usabilidad del cambio dinámico de tipografía **`size 2` (`<= 25`) ↔ `size 1` (`> 25`)** en el input del chat *(posible regresión futura si el salto visual distrae al editar cerca del carácter `25`; alternativa: `size 1` fijo)*, y prueba end-to-end de **`APSPOT`** vía APRS-IS o iGate con TX habilitado.
+- **Mensajería / UX:** pruebas de usabilidad del cambio dinámico de tipografía **`size 2` (`<= 25`) ↔ `size 1` (`> 25`)** en el input del chat *(posible regresión futura si el salto visual distrae al editar cerca del carácter `25`; alternativa: `size 1` fijo)*, y prueba end-to-end de **`APSPOT`** con spot real propio vía APRS-IS o iGate con TX habilitado.
+- **UI:** verificar que tocar el reloj superior congele la hora en portada de `EST. FIJA` y se ignore en otras vistas o modos móviles.
+
+---
+
+## [0.2.0-beta.2] - 2026-12-26
+
+Endurecimiento de adquisición GNSS, política contextual de balizas automáticas y protección del reloj QSO en la barra superior.
+
+### Added
+- **GPS / `main.cpp`:** filtro GNSS de calidad (`location.isUpdated() && isValid()`, `S >= 4`, `0.0 < HDOP <= 5.0`, frescura `<= 2000/3000 ms`, altitud `[-500, 50000] m`), confirmación en `3` épocas (`700–5000 ms`), guard anti-salto cinemático (`> 1,0 km` a `> 350 km/h` o `> 300 m` en `<= 10 s`) con re-anclaje en `3` épocas desde `lastGps*`, guardado inmediato del primer fix en NVS y logs `FIX` / `FIX reancla` / `FIX omit` con cooldown.
+- **Radio / `TransportManager.cpp` + `UIInput.cpp`:** política contextual de baliza automática (`SOS` y `MANUAL_FIXED` emiten siempre; modos móviles exigen `GPS_LIVE`; `EST. FIJA` hace polling GPS `60 s` antes de degradar), gracia inicial Wi-Fi de `25 s` en `AUTO_HYBRID`, etiquetas `[MAN]` / `[LGPS]` / `[NO-FIX]` solo sin `GPS_LIVE` y toasts manuales (`Baliza TX (MANUAL)` / `Baliza TX (ULT.GPS)`).
+
+### Changed
+- **Posición / `main.cpp`:** `EST. FIJA + AUTO_PRIO` prioriza `GPS_LIVE > MANUAL > GPS_LAST` (solo fija `MANUAL` sobre GPS en `MANUAL_FIXED`) y restaura coordenadas desde `lastGps*` al regresar a `GPS_LIVE`.
+- **Docs / `docs/ROADMAP.md`:** actualizada la hoja de ruta a `v0.2.0-beta.2` y agendada la mejora del **Portal Web explicativo + Estudio Web *stand-alone*** (`tools/sd_preparer.html`).
+
+### Fixed
+- **UI / `UIInput.cpp`:** toque sobre el reloj de la barra superior (`tx = 134..186, ty <= 23`) restringido a `ActiveView::MAIN_TRACKER` en modo `EST. FIJA` sin `DebugView`/modales activos para evitar congelar la hora de QSO por error *(mantiene tecla `Q`, cabecera `ty = 24..45` en portada y `clearQsoStartTime()` intactos)*.
+- **GPS / `main.cpp`:** referencia anti-salto tomada desde `lastGps*` cuando `hasLastGps == true`, evitando falsos rechazos `FIX omit salto` en `MANUAL_FIXED` lejos de la ubicación base.
 
 ---
 
