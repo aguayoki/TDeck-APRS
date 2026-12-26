@@ -54,6 +54,7 @@ Modo manual `HYB RF`/`HYB!`, roaming Wi-Fi *round-robin*, despertar PWM desacopl
 
 * **Rutas y operación fija:** grabación y exportación de rutas **`.gpx`** en `/routes/` (expediciones *multi-día* en **`VENTURAK`**), visor/descarga de `.adi`/`.csv` y `.gpx` en Estudio Web, modo **`iGate RX`** opcional (`EST. FIJA` + Wi-Fi) y **`Digipeater` fill-in (`WIDE1-1`)**.
 * **Mensajería avanzada:** cliente **Winlink (`WLNK-1` / APRSLink)** sobre APRS (`/winlink/`), Mic-E saliente opcional y TNC KISS por USB-C Serial.
+* **Telemetría APRS configurable (`tlmMode`):** selector `TEXTO` / `MINIMO` / `B91 SOLO IS` / `B91 IS+RF` para hacer opcional el voltaje/`USB` en el comentario (liberando caracteres y manteniendo `[MAN]`/`[LGPS]` por seguridad) y enviar telemetría Base-91 comprimida (`Vbat mV` con `0` en `USB`, último `RSSI` LoRa, satélites, `RSSI` Wi-Fi o `SNR`, `OperatingMode` y `8` bits de estado), emitiendo `PARM`/`UNIT`/`EQNS`/`BITS` únicamente por `APRS-IS` (al conectar y cada `24 h`).
 
 ---
 
