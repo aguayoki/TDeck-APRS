@@ -16,7 +16,7 @@ El código propio de **TDeck-APRS** se distribuye bajo **GNU General Public Lice
 
 ## Proyectos de Referencia e Inspiración
 
-* **`LoRa_APRS_Tracker` / `LoRa_APRS_iGate` (Ricardo Guzmán, `CA2RXU`)** (`GPL-3.0`): referencia conceptual y aprendizajes de interoperabilidad LoRa APRS (CAD en `SF12`, rumbo/velocidad, guard de vuelo, Mic-E, mensajería y compatibilidad con iGates). Adoptar **`GPL-3.0-or-later`** asegura cumplimiento pleno en caso de existir fragmentos o patrones derivados.
+* **`LoRa_APRS_Tracker` / `LoRa_APRS_iGate` (Ricardo Guzmán, `CE2RXU`)** (`GPL-3.0`): referencia conceptual y aprendizajes de interoperabilidad LoRa APRS (CAD en `SF12`, rumbo/velocidad, guard de vuelo, Mic-E, mensajería y compatibilidad con iGates). Adoptar **`GPL-3.0-or-later`** asegura cumplimiento pleno en caso de existir fragmentos o patrones derivados.
 
 ## Datos Cartográficos y Servicios
 

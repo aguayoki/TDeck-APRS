@@ -89,4 +89,4 @@ pio run
 ## Créditos y Agradecimientos
 
 * **Alonso (`CA3AHT`)** – *Beta Tester*: reportes y pruebas en terreno que permitieron validar y pulir el carácter **`@`** (`Sym+P`), la calibración de batería al desconectar USB-C, el indicador **TX/ACK** en barra superior, el **SSID por modo**, el flujo de **mensajería/`APSPOT`** y la estabilidad Wi-Fi/reinicios.
-* Comunidad LoRa APRS, en especial los aprendizajes e inspiración del ecosistema de **Ricardo Guzmán (`CA2RXU`)**.
+* Comunidad LoRa APRS, en especial los aprendizajes e inspiración del ecosistema de **Ricardo Guzmán (`CE2RXU`)**.

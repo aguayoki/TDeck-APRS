@@ -1,0 +1,122 @@
+name: Reporte de prueba en terreno (Field Test)
+description: Reportar bugs, saltos GPS, problemas de RF/Wi-Fi, UX o reinicios detectados en el T-Deck Plus.
+title: "[Terreno]: "
+labels:
+  - field-test
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por ayudar a probar **TDeck-APRS**. Completa los datos del entorno y adjunta los logs disponibles para poder reproducir el problema rápido.
+        > Antes de publicar, verifica que no incluyas **contraseñas Wi-Fi** ni tu **API Key de Thunderforest** en capturas o archivos adjuntos.
+
+  - type: input
+    id: fw_version
+    attributes:
+      label: Versión de firmware (FW)
+      description: "Versión exacta visible en el splash de arranque, en Debug Log o en la cabecera `# FW=` del log SD."
+      placeholder: "v0.2.0-beta.2  o  0.2.0-dev.YYYYMMDD.g<hash>"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área afectada
+      description: Selecciona una o más áreas relacionadas con el reporte.
+      multiple: true
+      options:
+        - Radio LoRa / CAD / Mic-E
+        - GPS / GNSS / Posición
+        - Mensajería / APSPOT / Bots
+        - Wi-Fi / APRS-IS
+        - Mapas offline / MicroSD
+        - Batería / Energía
+        - UI / Teclado / Trackball / Táctil
+        - Reinicio anómalo / Crash
+    validations:
+      required: true
+
+  - type: dropdown
+    id: op_mode
+    attributes:
+      label: Modo operativo
+      options:
+        - CAMINAR
+        - BICICLETA
+        - CONDUCIR
+        - EST. FIJA
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport_mode
+    attributes:
+      label: Modo de transporte
+      options:
+        - SOLO RF (LORA_ONLY)
+        - HYB RF / MAP (RF_WIFI_MAP)
+        - HÍBRIDO (AUTO_HYBRID)
+        - APRS-IS (WIFI_IS)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: position_mode
+    attributes:
+      label: Modo de posición
+      options:
+        - AUTO_PRIO
+        - MANUAL_FIXED
+        - LAST_GPS
+    validations:
+      required: true
+
+  - type: input
+    id: power_hw
+    attributes:
+      label: Alimentación y hardware
+      description: "Indica batería (mV / %) o USB-C, velocidad GPS (9600 / 38400 / Auto) y si usas tarjeta MicroSD."
+      placeholder: "Ej.: Batería 4020 mV (94%), GPS 38400 bps (Auto), MicroSD OK"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Descripción y pasos para reproducir
+      description: Qué estabas haciendo (interior/exterior, en movimiento o fijo), qué ocurrió y qué esperabas que sucediera.
+      placeholder: |
+        1. Encendí el equipo en...
+        2. Cambié a modo...
+        3. Ocurrió: ...
+        Resultado esperado: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / trazas relevantes
+      description: |
+        Pega un extracto o arrastra el archivo directamente aquí:
+        - Captura serial (`115200 bps`)
+        - `/debug/auto_XXXX.log`
+        - `/debug/dbg_XXXX.txt`
+        - `/debug/crash_last.txt` o `/debug/prev_rst.txt` (si hubo reset anómalo)
+        También puedes adjuntar tramas vistas en `aprs.fi` o capturas `/screenshots/scr_XXXX.bmp`.
+      placeholder: "[1][SYS] RST:PWRON RAMi:242K PS:7211K ..."
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Verificación previa
+      options:
+        - label: Revisé que el texto y los adjuntos no contengan contraseñas Wi-Fi ni API Keys.
+          required: true
+        - label: Adjunté o pegué el log serial / archivo `/debug/` correspondiente (si aplica).
+          required: false
