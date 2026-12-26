@@ -4,7 +4,7 @@
 // Version del firmware (compartida con APRS-IS login y Debug Log; siempre sin prefijo 'v')
 // Puede ser sobrescrita en pre-build por scripts/set_version.py via -DFW_VERSION
 #ifndef FW_VERSION
-#define FW_VERSION                  "0.2.0-beta.3"
+#define FW_VERSION                  "0.2.0-dev"
 #endif
 
 // Identidad publica por defecto (editable en el T-Deck o via /config/tdeck.json)
