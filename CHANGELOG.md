@@ -11,7 +11,7 @@ La hoja de ruta y próximos hitos están en [`docs/ROADMAP.md`](docs/ROADMAP.md)
 
 ---
 
-## [0.2.0-beta.1] - 2026-12-26
+## [0.2.0-beta.3] - 2026-12-26
 - **Mensajería — Fecha/hora en globos (`main.cpp`, `types.h`, `MessageStore.h/.cpp`, `ViewMessaging.cpp`):**
   - Sincronización del reloj del sistema desde GPS con `settimeofday()` y conversión civil→UTC pura (`gpsCivilToUtcEpoch()`, independiente de `mktime()`/`TZ`), garantizando marcas de hora reales incluso offline en `SOLO RF`.
   - Nuevo campo `uint32_t epochUtc` en `AprsMessage` y persistencia **TSV de 5 columnas retrocompatible** (`O|I\tpeer\tstatus\tepochUtc\ttext\n`, `row[128]`, `lineBuf[160]`); lectura segura de historiales *legacy* de 4 columnas (`epochUtc = 0`) sin mostrar fechas de 1970.
