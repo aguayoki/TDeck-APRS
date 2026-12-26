@@ -18,20 +18,20 @@ Renderizado acelerado desde PSRAM (`320×240`) con **caché `3×2`** (`6` slots 
 >
 > **Sobre OpenStreetMap clásico (`/maps/osm`):** por la política de uso de los servidores voluntarios de `tile.openstreetmap.org`, las descargas offline desde navegador y scripts externos están bloqueadas y devuelven la imagen `"403 Access blocked"` incluso con código HTTP `200`. Por eso, `/maps/osm` **solo se descarga automáticamente desde el T-Deck por Wi-Fi** (con verificación de cabecera `X-Blocked`, detección visual anti-403 sobre `RGB565` y enfriamiento de `10 min` en `MapManager.cpp`).
 
-*(Si no existe `/maps/layers.json`, el firmware usa por defecto `osm`, `topo` y `tf_outdoors` para mantener compatibilidad con instalaciones previas).*
+*(Si no existe `/maps/layers.json`, el firmware usa por defecto `osm`, `topo` y `tf_outdoors`. Cuando la posición sigue sin configurar en `0,0`, el firmware omite la precarga automática de teselas).*
 
 ---
 
 ## Estudio Web (`tools/sd_preparer.html`)
 
-Abre `tools/sd_preparer.html` en **Google Chrome, Brave o Edge** *(archivo autocontenido, usable online en GitHub Pages o en local)* para:
+Abre `tools/sd_preparer.html` en **Google Chrome, Brave o Edge** *(archivo autocontenido, usable online en GitHub Pages o en local; `v0.2.0-dev` con interruptor **`ES | EN`**)* para:
 
-* Configurar `/config/tdeck.json` (incluyendo `HYB RF (MAP)`) y gestionar las capas activas del T-Deck en `/maps/layers.json` (con autoguardado al marcar casillas, estado de sincronización y asignación opcional por modo operativo).
-* Flashear por USB-C con verificación **MD5** integrada sin dependencias externas, autodetección de imágenes *merged* (`0xE9` / `0xE9`), rechazo de binarios inválidos y controles para `eraseAll` y compresión zlib.
+* Configurar `/config/tdeck.json` (región ITU `70 cm`, frecuencia custom `420–450 MHz`, potencia ham `10–22 dBm`, ambigüedad APRS, `uiLang`, `HYB RF (MAP)`, husos `UTC -12..+14`) y gestionar `/maps/layers.json` (con autoguardado y asignación opcional por modo operativo).
+* Flashear por USB-C con verificación **MD5** integrada, autodetección de imágenes *merged* (`0xE9` / `0xE9`), rechazo de binarios inválidos y controles para `eraseAll` y compresión zlib.
 * Precargar en lote teselas faltantes de **Thunderforest** y **OpenTopoMap** (`Bajar Capa Actual` / `Bajar Faltantes de Todas las Capas Activas`), con corte automático ante `HTTP 403`, `429`, `X-Blocked` o 5 errores consecutivos.
 * Visualizar y vaciar carpetas *legacy* (`/maps/custom`) si existen de versiones anteriores.
-* Omitir descargas web hacia `/maps/osm` (con casilla opcional de **vista previa referencial** para evitar carteles `403` al navegar desde `file://`).
-* Ejecutar **`Auditar 403/Corruptas`** desde el inventario MicroSD para detectar y eliminar avisos `"403 Access blocked"` en `/maps/osm`, archivos `.rgb565` truncados (`!= 131072 B`) y temporales `.tmp` huérfanos.
+* Omitir descargas web hacia `/maps/osm` (con casilla opcional de **vista previa referencial** para evitar carteles `403` desde `file://`).
+* Ejecutar **`Auditar 403/Corruptas`** para detectar y eliminar avisos `"403 Access blocked"` en `/maps/osm`, archivos `.rgb565` truncados (`!= 131072 B`) y temporales `.tmp` huérfanos.
 
 ---
 
@@ -47,13 +47,13 @@ Herramienta opcional de línea de comandos para descargas rápidas o automatizad
 python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer osm --scan-blocked
 python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer osm --clean-blocked
 
-# Descarga rápida multicapa Thunderforest (hasta 4 hilos)
+# Descarga rápida multicapa Thunderforest (reemplaza JJ00aa por tu Grid Maidenhead)
 python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer tf_atlas,tf_outdoors,tf_cycle \
-  --grid FF46qn --radius 10 --zmin 10 --zmax 14 --workers 4
+  --grid JJ00aa --radius 10 --zmin 10 --zmax 14 --workers 4
 
 # Precarga OpenTopoMap (forzada a 1 hilo, pausa 1.0 s)
 python3 tools/fetch_tiles.py --sd /Volumes/TDECK --layer topo \
-  --grid FF46qn --radius 5 --zmin 10 --zmax 13
+  --grid JJ00aa --radius 5 --zmin 10 --zmax 13
 ```
 
 ---

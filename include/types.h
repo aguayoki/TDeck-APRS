@@ -97,6 +97,7 @@ struct AprsMessage {
     uint8_t retries;
     uint32_t timestampMs;
     uint32_t nextRetryMs;
+    uint32_t epochUtc;       // Epoch Unix UTC (0 si no habia reloj GPS/NTP o linea legacy de 4 col.)
 };
 
 struct WeatherData {
@@ -121,6 +122,7 @@ struct SystemState {
     bool hasValidPosition;
     PositionSource posSource;
     PositionMode positionMode;
+    uint8_t posAmbiguity;    // 0=Exacta, 1=~185m (0.1'), 2=~1.8km (1'), 3=~18.5km (10')
 
     // GPS en vivo
     bool gpsValid;
@@ -187,9 +189,12 @@ struct SystemState {
     char aprsComment[44];
     uint16_t aprsPasscode;
 
-    uint8_t loraFreqIdx;     // 0=433.775 Chile/EU, 1=433.900 Alt1, 2=432.500 Sat, 3=434.855 Alt2
-    uint8_t loraPowerIdx;    // 0=10dBm Eco, 1=14dBm Medio, 2=17dBm Alto, 3=22dBm Max
-    uint8_t aprsPathIdx;     // 0=WIDE1-1,WIDE2-1, 1=WIDE1-1, 2=WIDE2-1, 3=DIRECTO
+    uint8_t loraFreqIdx;     // 0=433.775 R1/R2/R3, 1=433.900 R1/Alt1, 2=432.500 UHF Alt, 3=434.855 UHF Alt2
+    uint8_t loraRegionIdx;   // 0=ITU R1 (EU/AF), 1=ITU R2 (Americas), 2=ITU R3 (APAC), 3=CUSTOM 70cm
+    float loraCustomFreqMhz; // 420.000..450.000 MHz (usada cuando loraRegionIdx == 3)
+    uint8_t uiLang;          // 0=ES, 1=EN (preparacion i18n)
+    uint8_t loraPowerIdx;    // 0=10dBm Eco, 1=14dBm Medio, 2=17dBm Alto, 3=22dBm Max (radioaficionados)
+    uint8_t aprsPathIdx;     // 0=WIDE1-1 (Std), 1=WIDE1-1,WIDE2-1 (Rural)
     uint8_t aprsIsServerIdx; // 0=rotate, 1=southamerica, 2=noam, 3=euro
     volatile bool radioConfigDirty;
 

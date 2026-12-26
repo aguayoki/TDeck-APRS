@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CA3EAP T-Deck — Asistente Web, Mapas SD y Flasheo USB-C</title>
+  <title>TDeck-APRS Studio — Config, Offline Maps &amp; USB Flash</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <style>
@@ -386,10 +386,13 @@
 <aside>
   <header>
     <div>
-      <h1>CA3EAP T-Deck Studio</h1>
-      <span>Config &bull; Mapas SD &bull; Flasheo USB-C &bull; v0.1.0-beta.5</span>
+      <h1>TDeck-APRS Studio</h1>
+      <span id="hdrSubtitle">Config &bull; Mapas SD &bull; USB Flash &bull; v0.2.0-dev</span>
     </div>
-    <span id="sdStatusBadge" style="color: var(--yellow);">SD no vinculada</span>
+    <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
+      <button id="btnToggleLang" class="sm" title="Switch language ES / EN">ES | EN</button>
+      <span id="sdStatusBadge" style="color: var(--yellow);">SD no vinculada</span>
+    </div>
   </header>
 
   <div id="apiWarn" class="warn-banner">
@@ -456,28 +459,58 @@
 
       <div>
         <label>Comentario de Baliza APRS</label>
-        <input type="text" id="cfgComment" maxlength="42" placeholder="CA3EAP T-Deck APRS Hybrid" />
+        <input type="text" id="cfgComment" maxlength="42" placeholder="TDeck-APRS Hybrid" />
       </div>
 
       <div class="row">
         <div>
-          <label>Frecuencia LoRa UHF</label>
+          <label id="lblLoraRegion">Region LoRa 70cm (ITU)</label>
+          <select id="cfgLoraRegion">
+            <option value="0">ITU R1 (EU / Africa / ME)</option>
+            <option value="1">ITU R2 (Americas)</option>
+            <option value="2">ITU R3 (Asia / Pacifico)</option>
+            <option value="3">Custom (70cm 420-450 MHz)</option>
+          </select>
+        </div>
+        <div>
+          <label id="lblUiLang">Idioma (Studio / Equipo)</label>
+          <select id="cfgUiLang">
+            <option value="0">Espanol (ES)</option>
+            <option value="1">English (EN)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label id="lblLoraFreq">Frecuencia LoRa UHF</label>
           <select id="cfgLoraFreq">
-            <option value="0">433.775 MHz (Chile / EU)</option>
-            <option value="1">433.900 MHz (UHF Alt 1)</option>
-            <option value="2">432.500 MHz (UHF Sat/Exp)</option>
+            <option value="0">433.775 MHz (R1/R2/R3 Std)</option>
+            <option value="1">433.900 MHz (R1 / Alt 1)</option>
+            <option value="2">432.500 MHz (UHF Alt/Exp)</option>
             <option value="3">434.855 MHz (UHF Alt 2)</option>
           </select>
         </div>
         <div>
-          <label>Potencia TX LoRa</label>
+          <label id="lblLoraPower">Potencia TX LoRa (Ham)</label>
           <select id="cfgLoraPower">
-            <option value="0">10 dBm (Eco / Ahorro)</option>
-            <option value="1">14 dBm (Medio)</option>
-            <option value="2">17 dBm (Alto)</option>
-            <option value="3">22 dBm (Max 160mW)</option>
+            <option value="0">10 dBm (Eco / 10 mW)</option>
+            <option value="1">14 dBm (Medio / 25 mW)</option>
+            <option value="2">17 dBm (Alto / 50 mW)</option>
+            <option value="3">22 dBm (Max / 158 mW)</option>
           </select>
         </div>
+      </div>
+
+      <div id="customFreqWrap" style="display:none;">
+        <label id="lblCustomFreq">Frecuencia Custom 70cm (MHz, 420.000 - 450.000)</label>
+        <input type="number" id="cfgLoraCustomFreq" min="420.000" max="450.000" step="0.005" value="433.775" />
+        <div id="customFreqWarn" class="help-tip warn" style="display:none; margin-top:4px;">
+          Fuera de 430-440 MHz: verifica plan de bandas local y adaptacion/ROE de antena en tu T-Deck Plus 433 MHz.
+        </div>
+      </div>
+      <div class="help-tip" id="hamPowerNote" style="font-size:10px;">
+        Operacion de radioaficionados (licencia vigente): hasta <b>22 dBm</b> segun SX1262. Verifica sub-banda y potencia permitida en tu pais (evitar TX en 435-438 MHz satelital). Usa 10-14 dBm para mayor autonomia.
       </div>
 
       <div class="row">
@@ -510,14 +543,35 @@
           </select>
         </div>
         <div>
-          <label>Huso Horario Local</label>
+          <label id="lblUtcOffset">Huso Horario Local</label>
           <select id="cfgUtcOffset">
+            <option value="-12">UTC -12</option>
+            <option value="-11">UTC -11</option>
+            <option value="-10">UTC -10</option>
+            <option value="-9">UTC -9</option>
+            <option value="-8">UTC -8</option>
+            <option value="-7">UTC -7</option>
+            <option value="-6">UTC -6</option>
             <option value="-5">UTC -5</option>
             <option value="-4">UTC -4</option>
-            <option value="-3" selected>UTC -3 (Chile Cont.)</option>
+            <option value="-3">UTC -3</option>
             <option value="-2">UTC -2</option>
-            <option value="0">UTC 0 (GMT)</option>
-            <option value="1">UTC +1 (CET)</option>
+            <option value="-1">UTC -1</option>
+            <option value="0" selected>UTC +0 (GMT)</option>
+            <option value="1">UTC +1</option>
+            <option value="2">UTC +2</option>
+            <option value="3">UTC +3</option>
+            <option value="4">UTC +4</option>
+            <option value="5">UTC +5</option>
+            <option value="6">UTC +6</option>
+            <option value="7">UTC +7</option>
+            <option value="8">UTC +8</option>
+            <option value="9">UTC +9</option>
+            <option value="10">UTC +10</option>
+            <option value="11">UTC +11</option>
+            <option value="12">UTC +12</option>
+            <option value="13">UTC +13</option>
+            <option value="14">UTC +14</option>
           </select>
         </div>
       </div>
@@ -531,26 +585,26 @@
 
       <div class="row-3">
         <div>
-          <label>Grid Locator</label>
-          <input type="text" id="cfgGrid" maxlength="6" placeholder="FF46qn" />
+          <label id="lblGrid">Grid Locator</label>
+          <input type="text" id="cfgGrid" maxlength="6" placeholder="Ej: JJ00aa" value="" />
         </div>
         <div>
-          <label>Latitud</label>
-          <input type="number" id="cfgLat" step="0.00001" value="-33.44890" />
+          <label id="lblLat">Latitud</label>
+          <input type="number" id="cfgLat" step="0.00001" value="0.00000" />
         </div>
         <div>
-          <label>Longitud</label>
-          <input type="number" id="cfgLon" step="0.00001" value="-70.66930" />
+          <label id="lblLon">Longitud</label>
+          <input type="number" id="cfgLon" step="0.00001" value="0.00000" />
         </div>
       </div>
 
       <div class="row-3">
         <div>
-          <label>Altitud (m)</label>
-          <input type="number" id="cfgAlt" step="1" value="570" />
+          <label id="lblAlt">Altitud (m)</label>
+          <input type="number" id="cfgAlt" step="1" value="0" />
         </div>
         <div>
-          <label>Origen Posicion</label>
+          <label id="lblPosMode">Origen Posicion</label>
           <select id="cfgPosMode">
             <option value="0">Auto GPS &gt; Man</option>
             <option value="1">Ultimo GPS</option>
@@ -558,23 +612,36 @@
           </select>
         </div>
         <div>
-          <label>Alertas Audio</label>
+          <label id="lblPosAmbig">Ambiguedad APRS</label>
+          <select id="cfgPosAmbiguity">
+            <option value="0">Exacta (0)</option>
+            <option value="1">~185 m (1 / 0.1')</option>
+            <option value="2">~1.8 km (2 / 1')</option>
+            <option value="3">~18.5 km (3 / 10')</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label id="lblSound">Alertas Audio</label>
           <select id="cfgSound">
             <option value="0">Todas</option>
             <option value="1">Solo Mensajes</option>
             <option value="2">Silencio</option>
           </select>
         </div>
+        <div>
+          <label id="lblGpsBaud">Baudrate GPS</label>
+          <select id="cfgGpsBaud">
+            <option value="0" selected>Auto (9600 / 38400)</option>
+            <option value="1">9600 bps fijo</option>
+            <option value="2">38400 bps fijo</option>
+          </select>
+        </div>
       </div>
 
-      <div>
-        <label>Baudrate GPS (T-Deck Plus)</label>
-        <select id="cfgGpsBaud">
-          <option value="0" selected>Auto (9600 / 38400, 6s por vel.)</option>
-          <option value="1">9600 bps fijo (Lotes anteriores)</option>
-          <option value="2">38400 bps fijo (Revisiones recientes)</option>
-        </select>
-      </div>
+
     </div>
 
     <div class="card">
@@ -683,12 +750,6 @@
           <select id="selRegion">
             <option value="cfg_pos">Ubicacion configurada (Equipo)</option>
             <option value="map_center">Centro actual del mapa</option>
-            <option value="-33.4489,-70.6693">Santiago RM</option>
-            <option value="-33.0472,-71.6127">Valparaiso / Vina</option>
-            <option value="-36.8201,-73.0444">Concepcion</option>
-            <option value="-29.9027,-71.2519">La Serena / Coquimbo</option>
-            <option value="-38.7359,-72.5904">Temuco / Villarrica</option>
-            <option value="-41.4693,-72.9424">Puerto Montt / Chiloe</option>
           </select>
         </div>
         <div>
@@ -836,6 +897,9 @@
   </div>
 
   <div class="log-box" id="logBox"></div>
+  <div id="footerLegal" style="font-size:9.5px; color:var(--muted); text-align:center; line-height:1.35;">
+    GNU <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);">GPL-3.0-or-later</a> &bull; Map data: &copy; OSM / OpenTopoMap / Thunderforest
+  </div>
 </aside>
 
 <main>
@@ -970,12 +1034,12 @@
   // =========================================================================
   // MAPA LEAFLET Y MARCADOR DE UBICACIÓN BASE
   // =========================================================================
-  const map = L.map('map').setView([-33.4489, -70.6693], 12);
+  const map = L.map('map').setView([20, 0], 2);
   let baseTileLayer = null;
 
-  const basePosMarker = L.circleMarker([-33.4489, -70.6693], {
+  const basePosMarker = L.circleMarker([0, 0], {
     radius: 7, color: '#ffffff', weight: 2, fillColor: '#ef4444', fillOpacity: 0.95
-  }).addTo(map).bindTooltip('Ubicacion Base Equipo');
+  }).bindTooltip('Ubicacion Base Equipo');
 
   const areaRectLayer = L.rectangle([[0, 0], [0, 0]], {
     color: '#00d8ff', weight: 2, fillOpacity: 0.04, interactive: false
@@ -986,9 +1050,15 @@
   function setBaseLocation(lat, lon, panMap = false) {
     document.getElementById('cfgLat').value = lat.toFixed(5);
     document.getElementById('cfgLon').value = lon.toFixed(5);
-    document.getElementById('cfgGrid').value = latLonToMaidenhead(lat, lon);
-    basePosMarker.setLatLng([lat, lon]);
-    if (panMap) map.setView([lat, lon], Math.max(map.getZoom(), 12));
+    const hasCoord = (Math.abs(lat) > 0.001 || Math.abs(lon) > 0.001);
+    document.getElementById('cfgGrid').value = hasCoord ? latLonToMaidenhead(lat, lon) : '';
+    if (hasCoord) {
+      basePosMarker.setLatLng([lat, lon]);
+      if (!map.hasLayer(basePosMarker)) basePosMarker.addTo(map);
+      if (panMap) map.setView([lat, lon], Math.max(map.getZoom(), 12));
+    } else if (map.hasLayer(basePosMarker)) {
+      map.removeLayer(basePosMarker);
+    }
     saveConfigToLocalStorage();
     recalculateAndDrawGrid();
   }
@@ -1010,7 +1080,7 @@
       setBaseLocation(res.lat, res.lon, true);
       log(`Grid ${e.target.value} -> ${res.lat}, ${res.lon}`, '#10b981');
     } else {
-      alert('Grid Locator invalido. Usa formato de 4 o 6 caracteres (ej: FF46qn).');
+      alert(uiLang === 'en' ? 'Invalid Grid Locator (4 or 6 chars, e.g. JJ00aa).' : 'Grid Locator invalido (4 o 6 caracteres, ej: JJ00aa).');
     }
   });
 
@@ -1353,11 +1423,21 @@
   // =========================================================================
   function collectConfigObject() {
     const call = (document.getElementById('cfgCallsign').value.trim() || 'N0CALL-7').toUpperCase();
-    const lat = parseFloat(document.getElementById('cfgLat').value) || -33.4489;
-    const lon = parseFloat(document.getElementById('cfgLon').value) || -70.6693;
-    const grid = latLonToMaidenhead(lat, lon);
+    const rawLat = parseFloat(document.getElementById('cfgLat').value);
+    const rawLon = parseFloat(document.getElementById('cfgLon').value);
+    const lat = Number.isFinite(rawLat) ? Math.max(-90, Math.min(90, rawLat)) : 0;
+    const lon = Number.isFinite(rawLon) ? Math.max(-180, Math.min(180, rawLon)) : 0;
+    const hasCoord = (Math.abs(lat) > 0.001 || Math.abs(lon) > 0.001);
+    const grid = hasCoord ? latLonToMaidenhead(lat, lon) : '';
     document.getElementById('cfgPasscodeBadge').textContent = `Pass: ${computeAprsPasscode(call)}`;
 
+    const rawAlt = parseFloat(document.getElementById('cfgAlt').value);
+    const altM = Number.isFinite(rawAlt) ? rawAlt : 0;
+    const rawCfreq = parseFloat(document.getElementById('cfgLoraCustomFreq').value);
+    const customFreq = (Number.isFinite(rawCfreq) && rawCfreq >= 420 && rawCfreq <= 450) ? rawCfreq : 433.775;
+    const regVal = parseInt(document.getElementById('cfgLoraRegion').value, 10);
+    const ambVal = parseInt(document.getElementById('cfgPosAmbiguity').value, 10);
+    const langVal = parseInt(document.getElementById('cfgUiLang').value, 10);
     const pathVal = parseInt(document.getElementById('cfgAprsPath').value, 10);
     const gpsModeVal = parseInt(document.getElementById('cfgGpsBaud').value, 10);
     const selDef = getLayerDefById(document.getElementById('selLayer').value);
@@ -1370,14 +1450,18 @@
       ssidBike: parseInt(document.getElementById('cfgSsidBike').value, 10) || 0,
       ssidDrive: parseInt(document.getElementById('cfgSsidDrive').value, 10) || 0,
       ssidFixed: parseInt(document.getElementById('cfgSsidFixed').value, 10) || 0,
-      comment: document.getElementById('cfgComment').value.trim() || 'CA3EAP T-Deck APRS Hybrid',
+      comment: document.getElementById('cfgComment').value.trim() || 'TDeck-APRS Hybrid',
       positionMode: parseInt(document.getElementById('cfgPosMode').value, 10),
+      posAmbiguity: (ambVal >= 0 && ambVal <= 3) ? ambVal : 0,
       manualLat: lat,
       manualLon: lon,
-      manualAltM: parseFloat(document.getElementById('cfgAlt').value) || 570,
+      manualAltM: altM,
       manualGrid: grid,
       transportMode: parseInt(document.getElementById('cfgTransport').value, 10),
+      loraRegionIdx: (regVal >= 0 && regVal <= 3) ? regVal : 0,
       loraFreqIdx: parseInt(document.getElementById('cfgLoraFreq').value, 10),
+      loraCustomFreqMhz: Number(customFreq.toFixed(3)),
+      uiLang: (langVal === 1) ? 1 : 0,
       loraPowerIdx: parseInt(document.getElementById('cfgLoraPower').value, 10),
       aprsPathIdx: (pathVal === 1) ? 1 : 0,
       aprsIsServerIdx: parseInt(document.getElementById('cfgAprsServer').value, 10),
@@ -1409,11 +1493,27 @@
     updateModeSsidsVisibility();
     if (cfg.comment) document.getElementById('cfgComment').value = cfg.comment;
     if (typeof cfg.positionMode === 'number') document.getElementById('cfgPosMode').value = String(cfg.positionMode);
+    if (typeof cfg.posAmbiguity === 'number') {
+      document.getElementById('cfgPosAmbiguity').value = String(Math.max(0, Math.min(3, Math.round(cfg.posAmbiguity))));
+    }
     if (typeof cfg.manualLat === 'number') document.getElementById('cfgLat').value = cfg.manualLat.toFixed(5);
     if (typeof cfg.manualLon === 'number') document.getElementById('cfgLon').value = cfg.manualLon.toFixed(5);
     if (typeof cfg.manualAltM === 'number') document.getElementById('cfgAlt').value = cfg.manualAltM;
     if (typeof cfg.transportMode === 'number') document.getElementById('cfgTransport').value = String(cfg.transportMode);
+    if (typeof cfg.loraRegionIdx === 'number') {
+      document.getElementById('cfgLoraRegion').value = String(Math.max(0, Math.min(3, Math.round(cfg.loraRegionIdx))));
+    }
     if (typeof cfg.loraFreqIdx === 'number') document.getElementById('cfgLoraFreq').value = String(cfg.loraFreqIdx);
+    if (typeof cfg.loraCustomFreqMhz === 'number' && Number.isFinite(cfg.loraCustomFreqMhz) &&
+        cfg.loraCustomFreqMhz >= 420 && cfg.loraCustomFreqMhz <= 450) {
+      document.getElementById('cfgLoraCustomFreq').value = cfg.loraCustomFreqMhz.toFixed(3);
+    }
+    if (typeof cfg.uiLang === 'number') {
+      const nextLang = (cfg.uiLang === 1) ? 'en' : 'es';
+      document.getElementById('cfgUiLang').value = String(cfg.uiLang === 1 ? 1 : 0);
+      applyStudioLang(nextLang);
+    }
+    updateLoraRegionUI();
     if (typeof cfg.loraPowerIdx === 'number') document.getElementById('cfgLoraPower').value = String(cfg.loraPowerIdx);
     if (typeof cfg.aprsPathIdx === 'number') {
       document.getElementById('cfgAprsPath').value = (cfg.aprsPathIdx === 1) ? '1' : '0';
@@ -1439,11 +1539,20 @@
     if (typeof cfg.wifi3Ssid === 'string') document.getElementById('cfgW3Ssid').value = cfg.wifi3Ssid;
     if (typeof cfg.wifi3Pass === 'string') document.getElementById('cfgW3Pass').value = cfg.wifi3Pass;
 
-    const lat = parseFloat(document.getElementById('cfgLat').value) || -33.4489;
-    const lon = parseFloat(document.getElementById('cfgLon').value) || -70.6693;
-    document.getElementById('cfgGrid').value = latLonToMaidenhead(lat, lon);
-    basePosMarker.setLatLng([lat, lon]);
-    map.setView([lat, lon], 12);
+    const rawLat = parseFloat(document.getElementById('cfgLat').value);
+    const rawLon = parseFloat(document.getElementById('cfgLon').value);
+    const lat = Number.isFinite(rawLat) ? rawLat : 0;
+    const lon = Number.isFinite(rawLon) ? rawLon : 0;
+    const hasCoord = (Math.abs(lat) > 0.001 || Math.abs(lon) > 0.001);
+    document.getElementById('cfgGrid').value = hasCoord ? latLonToMaidenhead(lat, lon) : '';
+    if (hasCoord) {
+      basePosMarker.setLatLng([lat, lon]);
+      if (!map.hasLayer(basePosMarker)) basePosMarker.addTo(map);
+      map.setView([lat, lon], 12);
+    } else {
+      if (map.hasLayer(basePosMarker)) map.removeLayer(basePosMarker);
+      map.setView([20, 0], 2);
+    }
     document.getElementById('cfgPasscodeBadge').textContent =
       `Pass: ${computeAprsPasscode(document.getElementById('cfgCallsign').value)}`;
     updateMapPreviewLayer();
@@ -1565,8 +1674,8 @@
     const regVal = document.getElementById('selRegion').value;
     let center = map.getCenter();
     if (regVal === 'cfg_pos') {
-      const lat = parseFloat(document.getElementById('cfgLat').value) || -33.4489;
-      const lon = parseFloat(document.getElementById('cfgLon').value) || -70.6693;
+      const lat = Number.isFinite(parseFloat(document.getElementById('cfgLat').value)) ? parseFloat(document.getElementById('cfgLat').value) : 0;
+      const lon = Number.isFinite(parseFloat(document.getElementById('cfgLon').value)) ? parseFloat(document.getElementById('cfgLon').value) : 0;
       center = L.latLng(lat, lon);
     } else if (regVal !== 'map_center') {
       const [lat, lon] = regVal.split(',').map(Number);
@@ -2381,8 +2490,8 @@
 
   document.getElementById('selRegion').addEventListener('change', (e) => {
     if (e.target.value === 'cfg_pos') {
-      const lat = parseFloat(document.getElementById('cfgLat').value) || -33.4489;
-      const lon = parseFloat(document.getElementById('cfgLon').value) || -70.6693;
+      const lat = Number.isFinite(parseFloat(document.getElementById('cfgLat').value)) ? parseFloat(document.getElementById('cfgLat').value) : 0;
+      const lon = Number.isFinite(parseFloat(document.getElementById('cfgLon').value)) ? parseFloat(document.getElementById('cfgLon').value) : 0;
       map.setView([lat, lon], 12);
     } else if (e.target.value !== 'map_center') {
       const [lat, lon] = e.target.value.split(',').map(Number);
@@ -2684,7 +2793,90 @@
 
   document.getElementById('cfgAutoSsid').addEventListener('change', updateModeSsidsVisibility);
 
+  let uiLang = localStorage.getItem('tdeck_aprs_lang') || (navigator.language && navigator.language.startsWith('es') ? 'es' : 'en');
+  const STUDIO_I18N = {
+    es: {
+      hdrSubtitle: 'Config • Mapas SD • USB Flash • v0.2.0-dev',
+      btnPickSd: 'Seleccionar Carpeta Raiz MicroSD',
+      tabConfig: '1. Equipo', tabMaps: '2. Mapas SD', tabFlash: '3. USB Flash',
+      lblLoraRegion: 'Region LoRa 70cm (ITU)', lblUiLang: 'Idioma (Studio / Equipo)',
+      lblLoraFreq: 'Frecuencia LoRa UHF', lblLoraPower: 'Potencia TX LoRa (Ham)',
+      lblCustomFreq: 'Frecuencia Custom 70cm (MHz, 420.000 - 450.000)',
+      lblUtcOffset: 'Huso Horario Local', lblGrid: 'Grid Locator', lblLat: 'Latitud',
+      lblLon: 'Longitud', lblAlt: 'Altitud (m)', lblPosMode: 'Origen Posicion',
+      lblPosAmbig: 'Ambiguedad APRS', lblSound: 'Alertas Audio', lblGpsBaud: 'Baudrate GPS',
+      btnSaveConfigOnly: 'Guardar Configuracion en SD (/config/tdeck.json)',
+      btnQuickProvision: 'Onboarding Rapido: Config + Pack Mapa 5km (Z10-Z13)',
+      btnDownload: 'Bajar Capa Actual', btnStop: 'Detener',
+      btnDownloadEnabled: 'Bajar Faltantes de Todas las Capas Activas',
+      btnFlashUsb: 'Conectar USB-C y Flashear Firmware', btnAuditSd: 'Auditar 403/Corruptas',
+      sdUnlinked: 'SD no vinculada',
+      hamPowerNote: 'Operacion de radioaficionados (licencia vigente): hasta <b>22 dBm</b> segun SX1262. Verifica sub-banda y potencia permitida en tu pais (evitar TX en 435-438 MHz satelital). Usa 10-14 dBm para mayor autonomia.',
+      customFreqWarn: 'Fuera de 430-440 MHz: verifica plan de bandas local y adaptacion/ROE de antena en tu T-Deck Plus 433 MHz.'
+    },
+    en: {
+      hdrSubtitle: 'Config • SD Maps • USB Flash • v0.2.0-dev',
+      btnPickSd: 'Select MicroSD Root Folder',
+      tabConfig: '1. Device', tabMaps: '2. SD Maps', tabFlash: '3. USB Flash',
+      lblLoraRegion: 'LoRa 70cm Region (ITU)', lblUiLang: 'Language (Studio / Device)',
+      lblLoraFreq: 'LoRa UHF Frequency', lblLoraPower: 'LoRa TX Power (Ham)',
+      lblCustomFreq: 'Custom 70cm Frequency (MHz, 420.000 - 450.000)',
+      lblUtcOffset: 'Local UTC Offset', lblGrid: 'Grid Locator', lblLat: 'Latitude',
+      lblLon: 'Longitude', lblAlt: 'Altitude (m)', lblPosMode: 'Position Source',
+      lblPosAmbig: 'APRS Ambiguity', lblSound: 'Audio Alerts', lblGpsBaud: 'GPS Baudrate',
+      btnSaveConfigOnly: 'Save Config to SD (/config/tdeck.json)',
+      btnQuickProvision: 'Quick Onboarding: Config + 5km Map Pack (Z10-Z13)',
+      btnDownload: 'Download Current Layer', btnStop: 'Stop',
+      btnDownloadEnabled: 'Download Missing from Active Layers',
+      btnFlashUsb: 'Connect USB-C & Flash Firmware', btnAuditSd: 'Audit 403/Corrupt',
+      sdUnlinked: 'SD not linked',
+      hamPowerNote: 'Licensed amateur radio operation: up to <b>22 dBm</b> (SX1262 max). Check your national sub-band & power limits (avoid TX in 435-438 MHz satellite segment). 10-14 dBm recommended for battery life.',
+      customFreqWarn: 'Outside 430-440 MHz: verify your local bandplan and antenna match/SWR on the 433 MHz T-Deck Plus.'
+    }
+  };
+  function applyStudioLang(lang) {
+    uiLang = (lang === 'en') ? 'en' : 'es';
+    localStorage.setItem('tdeck_aprs_lang', uiLang);
+    document.documentElement.lang = uiLang;
+    const d = STUDIO_I18N[uiLang];
+    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    const setHtml = (id, v) => { const el = document.getElementById(id); if (el) el.innerHTML = v; };
+    setTxt('hdrSubtitle', d.hdrSubtitle); setTxt('btnPickSd', d.btnPickSd);
+    const tabMap = { tabConfig: d.tabConfig, tabMaps: d.tabMaps, tabFlash: d.tabFlash };
+    document.querySelectorAll('.tab-btn').forEach((b) => { if (tabMap[b.dataset.tab]) b.textContent = tabMap[b.dataset.tab]; });
+    setTxt('lblLoraRegion', d.lblLoraRegion); setTxt('lblUiLang', d.lblUiLang);
+    setTxt('lblLoraFreq', d.lblLoraFreq); setTxt('lblLoraPower', d.lblLoraPower);
+    setTxt('lblCustomFreq', d.lblCustomFreq); setTxt('lblUtcOffset', d.lblUtcOffset);
+    setTxt('lblGrid', d.lblGrid); setTxt('lblLat', d.lblLat); setTxt('lblLon', d.lblLon);
+    setTxt('lblAlt', d.lblAlt); setTxt('lblPosMode', d.lblPosMode); setTxt('lblPosAmbig', d.lblPosAmbig);
+    setTxt('lblSound', d.lblSound); setTxt('lblGpsBaud', d.lblGpsBaud);
+    setTxt('btnSaveConfigOnly', d.btnSaveConfigOnly); setTxt('btnQuickProvision', d.btnQuickProvision);
+    const dlBtn = document.getElementById('btnDownload');
+    if (dlBtn && document.getElementById('selLayer').value !== 'osm') dlBtn.textContent = d.btnDownload;
+    setTxt('btnStop', d.btnStop); setTxt('btnDownloadEnabled', d.btnDownloadEnabled);
+    setTxt('btnFlashUsb', d.btnFlashUsb); setTxt('btnAuditSd', d.btnAuditSd);
+    setHtml('hamPowerNote', d.hamPowerNote); setTxt('customFreqWarn', d.customFreqWarn);
+    if (!sdRootHandle) setTxt('sdStatusBadge', d.sdUnlinked);
+    const btnL = document.getElementById('btnToggleLang');
+    if (btnL) btnL.textContent = (uiLang === 'en') ? 'EN | es' : 'ES | en';
+    const selL = document.getElementById('cfgUiLang');
+    if (selL) selL.value = (uiLang === 'en') ? '1' : '0';
+  }
+  function updateLoraRegionUI() {
+    const reg = parseInt(document.getElementById('cfgLoraRegion').value, 10);
+    const isCustom = (reg === 3);
+    document.getElementById('customFreqWrap').style.display = isCustom ? 'block' : 'none';
+    document.getElementById('cfgLoraFreq').disabled = isCustom;
+    const cf = parseFloat(document.getElementById('cfgLoraCustomFreq').value);
+    document.getElementById('customFreqWarn').style.display = (isCustom && (!Number.isFinite(cf) || cf < 430.0 || cf > 440.0)) ? 'block' : 'none';
+  }
+  document.getElementById('btnToggleLang').addEventListener('click', () => { applyStudioLang(uiLang === 'es' ? 'en' : 'es'); saveConfigToLocalStorage(); });
+  document.getElementById('cfgUiLang').addEventListener('change', (e) => { applyStudioLang(e.target.value === '1' ? 'en' : 'es'); saveConfigToLocalStorage(); });
+  document.getElementById('cfgLoraRegion').addEventListener('change', () => { updateLoraRegionUI(); saveConfigToLocalStorage(); });
+  document.getElementById('cfgLoraCustomFreq').addEventListener('input', updateLoraRegionUI);
   populateSsidSelectors();
+  applyStudioLang(uiLang);
+  updateLoraRegionUI();
   updateModeSsidsVisibility();
   document.getElementById('chkOsmRefPreview').checked = (location.protocol === 'file:');
   populateLayerSelectors();

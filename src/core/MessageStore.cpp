@@ -5,6 +5,8 @@
 #include <esp_system.h>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
+#include <ctime>
 #include <cctype>
 
 bool MessageStore::begin() {
@@ -63,6 +65,19 @@ void MessageStore::sanitizeField(const char* in, char* out, size_t len) {
     out[j] = '\0';
 }
 
+static uint32_t resolveEpochUtc(uint32_t explicitEpoch) {
+    if (explicitEpoch >= 1700000000UL) {
+        return explicitEpoch;
+    }
+    if (explicitEpoch == 0) {
+        time_t sysNow = time(nullptr);
+        if (sysNow >= 1700000000L && (uint64_t)sysNow <= 0xFFFFFFFFULL) {
+            return (uint32_t)sysNow;
+        }
+    }
+    return 0U;
+}
+
 void MessageStore::appendMessageToSd(const AprsMessage& msg) {
     if (!_sdMounted || !_spiMutex) return;
     if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(400)) != pdTRUE) {
@@ -81,14 +96,15 @@ void MessageStore::appendMessageToSd(const AprsMessage& msg) {
         char cleanText[68];
         sanitizeField(msg.peer, cleanPeer, sizeof(cleanPeer));
         sanitizeField(msg.text, cleanText, sizeof(cleanText));
-        char row[96];
-        int n = snprintf(row, sizeof(row), "%c\t%s\t%u\t%s\n",
+        char row[128];
+        int n = snprintf(row, sizeof(row), "%c\t%s\t%u\t%lu\t%s\n",
                          msg.outgoing ? 'O' : 'I',
                          cleanPeer,
                          (unsigned)msg.status,
+                         (unsigned long)msg.epochUtc,
                          cleanText);
-        if (n > 0) {
-            size_t toWrite = min((size_t)n, sizeof(row) - 1);
+        if (n > 0 && (size_t)n < sizeof(row)) {
+            size_t toWrite = (size_t)n;
             ok = (f.write((const uint8_t*)row, toWrite) == toWrite);
         }
         f.flush();
@@ -148,14 +164,15 @@ void MessageStore::rewriteHistoryToSd() {
                     char cleanText[68];
                     sanitizeField(snapshot[i].peer, cleanPeer, sizeof(cleanPeer));
                     sanitizeField(snapshot[i].text, cleanText, sizeof(cleanText));
-                    char row[96];
-                    int n = snprintf(row, sizeof(row), "%c\t%s\t%u\t%s\n",
+                    char row[128];
+                    int n = snprintf(row, sizeof(row), "%c\t%s\t%u\t%lu\t%s\n",
                                      snapshot[i].outgoing ? 'O' : 'I',
                                      cleanPeer,
                                      (unsigned)snapshot[i].status,
+                                     (unsigned long)snapshot[i].epochUtc,
                                      cleanText);
-                    if (n <= 0) { writeOk = false; break; }
-                    size_t toWrite = min((size_t)n, sizeof(row) - 1);
+                    if (n <= 0 || (size_t)n >= sizeof(row)) { writeOk = false; break; }
+                    size_t toWrite = (size_t)n;
                     if (f.write((const uint8_t*)row, toWrite) != toWrite) {
                         writeOk = false;
                         break;
@@ -193,10 +210,37 @@ static bool parseHistoryLine(char* line, AprsMessage& out) {
     char* t2 = t1 ? strchr(t1 + 1, '\t') : nullptr;
     char* t3 = t2 ? strchr(t2 + 1, '\t') : nullptr;
     if (!t1 || !t2 || !t3) return false;
+    char* t4 = strchr(t3 + 1, '\t');
 
     *t1 = '\0';
     *t2 = '\0';
     *t3 = '\0';
+
+    bool isFiveCol = false;
+    uint32_t parsedEpoch = 0U;
+    if (t4) {
+        // Verifica estrictamente que el 4o campo sea un epoch decimal (1..10 digitos)
+        size_t eLen = (size_t)(t4 - (t3 + 1));
+        if (eLen >= 1 && eLen <= 10) {
+            bool allDigits = true;
+            for (size_t i = 0; i < eLen; i++) {
+                if (!isdigit((unsigned char)t3[1 + i])) {
+                    allDigits = false;
+                    break;
+                }
+            }
+            if (allDigits) {
+                *t4 = '\0';
+                unsigned long long val = strtoull(t3 + 1, nullptr, 10);
+                if (val <= 0xFFFFFFFFULL) {
+                    isFiveCol = true;
+                    parsedEpoch = (val >= 1700000000ULL) ? (uint32_t)val : 0U;
+                } else {
+                    *t4 = '\t';
+                }
+            }
+        }
+    }
 
     memset(&out, 0, sizeof(out));
     out.outgoing = (line[0] == 'O');
@@ -206,7 +250,9 @@ static bool parseHistoryLine(char* line, AprsMessage& out) {
     if (out.outgoing && out.status == MsgStatus::PENDING) {
         out.status = MsgStatus::ACKED;
     }
-    strncpy(out.text, t3 + 1, sizeof(out.text) - 1);
+    out.epochUtc = parsedEpoch;
+    const char* textPtr = isFiveCol ? (t4 + 1) : (t3 + 1);
+    strncpy(out.text, textPtr, sizeof(out.text) - 1);
     out.text[sizeof(out.text) - 1] = '\0';
     return true;
 }
@@ -230,7 +276,7 @@ void MessageStore::loadHistoryFromSd() {
         if (f && !f.isDirectory()) {
             fileOpened = true;
             uint8_t chunk[256];
-            char lineBuf[128];
+            char lineBuf[160];
             size_t lineLen = 0;
             bool lineOverflow = false;
 
@@ -426,7 +472,7 @@ bool MessageStore::getLatestStationBySource(bool viaInternet, StationInfo& out) 
     return ok;
 }
 
-uint8_t MessageStore::enqueueOutgoing(const char* peer, const char* text) {
+uint8_t MessageStore::enqueueOutgoing(const char* peer, const char* text, uint32_t epochUtc) {
     if (!_mutex || !_messages) return 0;
     uint8_t seq = 0;
     AprsMessage msgCopy{};
@@ -449,6 +495,7 @@ uint8_t MessageStore::enqueueOutgoing(const char* peer, const char* text) {
         m.status = MsgStatus::PENDING;
         m.retries = 0;
         m.timestampMs = now;
+        m.epochUtc = resolveEpochUtc(epochUtc);
         // 35 s inicial para superar la ventana antiduplicados (~30 s) de APRS-IS
         m.nextRetryMs = now + 35000UL;
 
@@ -468,7 +515,7 @@ uint8_t MessageStore::enqueueOutgoing(const char* peer, const char* text) {
     return seq;
 }
 
-bool MessageStore::recordIncoming(const char* peer, const char* text, uint8_t seqNum, const char* rxMsgId) {
+bool MessageStore::recordIncoming(const char* peer, const char* text, uint8_t seqNum, const char* rxMsgId, uint32_t epochUtc) {
     if (!_mutex || !_messages || !peer || !text) return false;
     AprsMessage msgCopy{};
     bool inserted = false;
@@ -560,6 +607,7 @@ bool MessageStore::recordIncoming(const char* peer, const char* text, uint8_t se
             m.outgoing = false;
             m.status = MsgStatus::RECEIVED;
             m.timestampMs = now;
+            m.epochUtc = resolveEpochUtc(epochUtc);
 
             if (_messageCount >= MAX_MESSAGES) {
                 memmove(_messages, _messages + 1, (MAX_MESSAGES - 1) * sizeof(AprsMessage));

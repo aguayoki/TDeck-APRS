@@ -251,6 +251,28 @@ static inline bool isLiveGpsPosition(const SystemState* state) {
            state->gpsValid;
 }
 
+static float resolveEffectiveLoRaFreqMhz(ConfigManager* config, const SystemState* state) {
+    if (state && state->loraRegionIdx == 3 &&
+        std::isfinite(state->loraCustomFreqMhz) &&
+        state->loraCustomFreqMhz >= 420.0f && state->loraCustomFreqMhz <= 450.0f) {
+        return state->loraCustomFreqMhz;
+    }
+    return config ? config->getLoRaFreqMhz(state ? state->loraFreqIdx : 0) : 433.775f;
+}
+
+// Ambiguedad de posicion APRS 1.0.1 (solo TX no-SOS; reemplaza digitos finales por espacios)
+static void applyAprsAmbiguity(String& latStr, String& lonStr, uint8_t ambig) {
+    if (ambig == 0 || latStr.length() != 8 || lonStr.length() != 9) return;
+    char la[9], lo[10];
+    memcpy(la, latStr.c_str(), 9);
+    memcpy(lo, lonStr.c_str(), 10);
+    if (ambig >= 1) { la[6] = ' '; lo[7] = ' '; }
+    if (ambig >= 2) { la[5] = ' '; lo[6] = ' '; }
+    if (ambig >= 3) { la[3] = ' '; lo[4] = ' '; }
+    latStr = String(la);
+    lonStr = String(lo);
+}
+
 static const char* unavailableBeaconReason(const SystemState* state, bool radioReady) {
     if (!state) return "estado invalido";
     bool isReady = state->wifiEnabled && state->aprsIsConnected;
@@ -1371,7 +1393,7 @@ bool TransportManager::begin(SemaphoreHandle_t spiMutex, SPIClass* spi,
     bool ok = false;
     int16_t rc = -999;
     int16_t boostRc = -999;
-    float freqMhz = _config->getLoRaFreqMhz(_state->loraFreqIdx);
+    float freqMhz = resolveEffectiveLoRaFreqMhz(_config, _state);
     int8_t pwrDbm = _config->getLoRaPowerDbm(_state->loraPowerIdx);
 
     if (xSemaphoreTake(_spiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
@@ -1395,9 +1417,9 @@ bool TransportManager::begin(SemaphoreHandle_t spiMutex, SPIClass* spi,
     }
 
     DebugLog::setLoraInitStatus(rc, boostRc);
-    DebugLog::logf(DebugCat::RF, !ok, "Cfg %.3f BW%.0f SF%d CR%d SW:0x%02X %ddBm",
-                   freqMhz, (float)LORA_BW_KHZ, (int)LORA_SF, (int)LORA_CR,
-                   (unsigned)LORA_SYNC_WORD, (int)pwrDbm);
+    DebugLog::logf(DebugCat::RF, !ok, "Cfg %.3f R%u BW%.0f SF%d CR%d %ddBm",
+                   freqMhz, (unsigned)_state->loraRegionIdx, (float)LORA_BW_KHZ,
+                   (int)LORA_SF, (int)LORA_CR, (int)pwrDbm);
 
     if (_state->wifiEnabled) {
         WiFi.mode(WIFI_STA);
@@ -1413,7 +1435,7 @@ bool TransportManager::begin(SemaphoreHandle_t spiMutex, SPIClass* spi,
 
 void TransportManager::applyRadioConfig() {
     if (!_radio || !_spiMutex || !_config) return;
-    float freqMhz = _config->getLoRaFreqMhz(_state->loraFreqIdx);
+    float freqMhz = resolveEffectiveLoRaFreqMhz(_config, _state);
     int8_t pwrDbm = _config->getLoRaPowerDbm(_state->loraPowerIdx);
     int16_t boostRc = -999;
 
@@ -1432,7 +1454,7 @@ void TransportManager::applyRadioConfig() {
     }
 
     DebugLog::logf(DebugCat::RF, (boostRc != RADIOLIB_ERR_NONE),
-                   "ReCfg %.3fMHz %ddBm B:%d", freqMhz, (int)pwrDbm, boostRc);
+                   "ReCfg %.3fMHz R%u %ddBm B:%d", freqMhz, (unsigned)_state->loraRegionIdx, (int)pwrDbm, boostRc);
 }
 
 void TransportManager::setLoraPower(bool enable) {
@@ -1610,8 +1632,10 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
     if (!_state->hasValidPosition) return false;
     if (_config && _config->isUnconfiguredCallsign(*_state)) return false;
 
+    uint8_t effAmbig = isSos ? 0U : min((uint8_t)3, _state->posAmbiguity);
     String latStr = formatAprsLat(_state->lat);
     String lonStr = formatAprsLon(_state->lon);
+    applyAprsAmbiguity(latStr, lonStr, effAmbig);
     char sym = isSos ? '!' : _state->activeSymbol;
 
     char cmtBuf[64];
@@ -1627,7 +1651,8 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
 
     // Rumbo/velocidad APRS (ccc/sss en grados/nudos) solo con GPS en vivo y en movimiento
     char csBuf[10] = "";
-    if (isLiveGpsPosition(_state) &&
+    if (effAmbig == 0U &&
+        isLiveGpsPosition(_state) &&
         _state->operatingMode != OperatingMode::FIXED &&
         _state->speedKmh >= 4.0f) {
         int knots = (int)lroundf(_state->speedKmh / 1.852f);
@@ -1664,16 +1689,20 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
         }
     }
 
-    int altFeet = (int)round(_state->altitudeM * 3.28084f);
-    long altClamped = (long)constrain(altFeet, -999, 999999);
+    char altBuf[12] = "";
+    if (effAmbig < 2U) {
+        int altFeet = (int)round(_state->altitudeM * 3.28084f);
+        long altClamped = (long)constrain(altFeet, -999, 999999);
+        snprintf(altBuf, sizeof(altBuf), "/A=%06ld", altClamped);
+    }
 
     char infoFull[148];
-    snprintf(infoFull, sizeof(infoFull), "=%s/%s%c%s/A=%06ld %s%s%s",
-             latStr.c_str(), lonStr.c_str(), sym, csBuf, altClamped, cmtBuf, srcTag, batFull);
+    snprintf(infoFull, sizeof(infoFull), "=%s/%s%c%s%s %s%s%s",
+             latStr.c_str(), lonStr.c_str(), sym, csBuf, altBuf, cmtBuf, srcTag, batFull);
 
     char infoCompact[88];
-    snprintf(infoCompact, sizeof(infoCompact), "=%s/%s%c%s/A=%06ld%s%s",
-             latStr.c_str(), lonStr.c_str(), sym, csBuf, altClamped, srcTag, batShort);
+    snprintf(infoCompact, sizeof(infoCompact), "=%s/%s%c%s%s%s%s",
+             latStr.c_str(), lonStr.c_str(), sym, csBuf, altBuf, srcTag, batShort);
 
     bool okRf = false;
     bool okIs = false;
@@ -2159,7 +2188,7 @@ void TransportManager::loopNetwork() {
         _state->aprsIsConnected = true;
         if (now - _lastAprsIsPingMs > 45000UL) {
             _lastAprsIsPingMs = now;
-            const char* ping = "# CA3EAP T-Deck keepalive";
+            const char* ping = "# TDeck-APRS keepalive";
             size_t written = aprsClient.println(ping);
             if (written < strlen(ping)) {
                 resetAprsClientLocked();
@@ -2197,8 +2226,13 @@ void TransportManager::loopNetwork() {
             }
 
             char login[192];
-            snprintf(login, sizeof(login), "user %s pass %u vers CA3EAP-T-Deck %s filter r/%.3f/%.3f/%d %s",
-                     _state->activeCallsign, _state->aprsPasscode, FW_VERSION, fLat, fLon, APRSIS_FILTER_KM, gFilter);
+            if (fabs(fLat) > 0.001 || fabs(fLon) > 0.001) {
+                snprintf(login, sizeof(login), "user %s pass %u vers TDeck-APRS %s filter r/%.3f/%.3f/%d %s",
+                         _state->activeCallsign, _state->aprsPasscode, FW_VERSION, fLat, fLon, APRSIS_FILTER_KM, gFilter);
+            } else {
+                snprintf(login, sizeof(login), "user %s pass %u vers TDeck-APRS %s filter %s",
+                         _state->activeCallsign, _state->aprsPasscode, FW_VERSION, gFilter);
+            }
             size_t written = aprsClient.println(login);
             if (written >= strlen(login)) {
                 s_isLineLen = 0;

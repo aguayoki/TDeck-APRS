@@ -148,6 +148,24 @@ static const char* getManualBeaconOkToast(const SystemState* st) {
                : "Baliza TX (ULT.GPS)";
 }
 
+void UIManager::toggleGpsManualMode() {
+    if (_state->positionMode == PositionMode::MANUAL_FIXED) {
+        _state->positionMode = PositionMode::AUTO_PRIO;
+        _config->save(*_state);
+        showToast("Pos: AUTO (GPS)");
+        _needsFullRedraw = true;
+        return;
+    }
+    if (fabs(_state->manualLat) <= 0.001 && fabs(_state->manualLon) <= 0.001) {
+        showToast("Fija ubicacion manual primero");
+        return;
+    }
+    _state->positionMode = PositionMode::MANUAL_FIXED;
+    _config->save(*_state);
+    showToast("Pos: MANUAL FIJA");
+    _needsFullRedraw = true;
+}
+
 void UIManager::pollKeyboard() {
     static uint32_t lastKbPollMs = 0;
     static uint32_t lastLockNoticeMs = 0;
@@ -187,11 +205,13 @@ void UIManager::pollKeyboard() {
 
 void UIManager::handleCharInput(char c) {
     if (!_debugViewActive && _currentView == ActiveView::SETTINGS && _editingSetting) {
+        bool isFreqRow = (_settingsRow == SET_LORA_CUSTOM_FREQ);
         bool isNumericRow = (_settingsRow >= SET_MAN_LAT && _settingsRow <= SET_MAN_ALT);
         size_t maxLen = (_settingsRow == SET_CALLSIGN) ? 9 :
                         (_settingsRow == SET_MAN_GRID ? 6 :
                         (_settingsRow == SET_COMMENT ? 42 :
-                        (_settingsRow == SET_MAP_API_KEY ? 46 : (isNumericRow ? 11 : 32))));
+                        (_settingsRow == SET_MAP_API_KEY ? 46 :
+                        (isFreqRow ? 7 : (isNumericRow ? 11 : 32)))));
 
         if (c == 0x1B) {
             _editingSetting = false;
@@ -201,6 +221,11 @@ void UIManager::handleCharInput(char c) {
         } else if (c == '\b' || c == 0x7F) {
             if (_settingEditBuf.length() > 0) {
                 _settingEditBuf.remove(_settingEditBuf.length() - 1);
+                _needsFullRedraw = true;
+            }
+        } else if (isFreqRow) {
+            if (((c >= '0' && c <= '9') || c == '.') && _settingEditBuf.length() < maxLen) {
+                _settingEditBuf += c;
                 _needsFullRedraw = true;
             }
         } else if (isNumericRow) {
@@ -468,6 +493,9 @@ void UIManager::handleCharInput(char c) {
             } else {
                 showToast(getBeaconFailReason(_state));
             }
+            break;
+        case 'G':
+            toggleGpsManualMode();
             break;
         case 'W':
             cycleTransportMode();
@@ -824,10 +852,10 @@ void UIManager::pollTrackball() {
                     showToast("Preset HOTG listo (Enter=TX)");
                 } else if (_newChatBotIdx == kApSpotPresetIdx) {
                     selectChatPeer("APSPOT");
-                    _composeText = "! POTA REF 146.520 FM APTEST";
+                    _composeText = "! POTA REF 146.520 FM";
                     _composeCursor = 10; // Justo tras "REF" para editar con Backspace x3
                     _currentView = ActiveView::MESSAGING;
-                    showToast("APSPOT listo (APTEST=no publica)");
+                    showToast("APSPOT listo (Edita REF/QRG)");
                 } else {
                     startEditingPeer();
                 }
@@ -1035,7 +1063,7 @@ void UIManager::pollTouch() {
                                 !_wifiScanModal && !_newChatModal) {
                                 recordQsoStartTime();
                             }
-                        } else if (tx >= 218 && tx <= 278 && !_editingSetting && !_editingSelector) {
+                        } else if (tx >= 231 && tx <= 284 && !_editingSetting && !_editingSelector) {
                             cycleTransportMode();
                         }
                     } else if (_debugViewActive) {
@@ -1111,10 +1139,10 @@ void UIManager::pollTouch() {
                             } else if (r == kApSpotPresetIdx) {
                                 _newChatModal = false;
                                 selectChatPeer("APSPOT");
-                                _composeText = "! POTA REF 146.520 FM APTEST";
+                                _composeText = "! POTA REF 146.520 FM";
                                 _composeCursor = 10; // Justo tras "REF" para editar con Backspace x3
                                 _currentView = ActiveView::MESSAGING;
-                                showToast("APSPOT listo (APTEST=no publica)");
+                                showToast("APSPOT listo (Edita REF/QRG)");
                             } else if (r == kNewChatCustomIdx) {
                                 _newChatModal = false;
                                 startEditingPeer();

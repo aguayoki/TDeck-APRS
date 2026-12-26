@@ -90,11 +90,11 @@ void UIManager::drawBootStatus(const char* stepText, uint8_t progressPct, uint16
         _tft.setTextDatum(MC_DATUM);
         _tft.setTextSize(3);
         _tft.setTextColor(TFT_CYAN, TFT_BLACK);
-        _tft.drawString("CA3EAP T-Deck", 160, 46);
+        _tft.drawString(PROJECT_NAME, 160, 46);
 
         _tft.setTextSize(1);
         _tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-        _tft.drawString("3eap.cl  |  APRS LoRa + APRS-IS", 160, 72);
+        _tft.drawString(PROJECT_WEBSITE, 160, 72);
 
         int callW = (int)strlen(_state->activeCallsign) * 12;
         int totalW = callW + 6 + 16;
@@ -125,9 +125,14 @@ void UIManager::drawBootStatus(const char* stepText, uint8_t progressPct, uint16
         _tft.setTextDatum(MC_DATUM);
         _tft.setTextSize(1);
         _tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
+        float bootFreqMhz = (_state->loraRegionIdx == 3 &&
+                             std::isfinite(_state->loraCustomFreqMhz) &&
+                             _state->loraCustomFreqMhz >= 420.0f &&
+                             _state->loraCustomFreqMhz <= 450.0f)
+                                ? _state->loraCustomFreqMhz
+                                : _config->getLoRaFreqMhz(_state->loraFreqIdx);
         char bootSub[48];
-        snprintf(bootSub, sizeof(bootSub), "%.3f MHz  |  LilyGO T-Deck Plus",
-                 _config->getLoRaFreqMhz(_state->loraFreqIdx));
+        snprintf(bootSub, sizeof(bootSub), "%.3f MHz  |  LilyGO T-Deck Plus", bootFreqMhz);
         _tft.drawString(bootSub, 160, 216);
         headerDrawn = true;
     }
@@ -419,6 +424,17 @@ void UIManager::update() {
 
     uint32_t now = millis();
 
+    // Auto-retorno de 30 s a portada desde menus estaticos sin edicion ni modales abiertos
+    bool inStaticMenu = !_debugViewActive &&
+                        !_sosConfirmModal && !_stationActionModal &&
+                        !_wifiScanModal && !_newChatModal &&
+                        ((_currentView == ActiveView::MENU_SCREEN) ||
+                         (_currentView == ActiveView::SETTINGS && !_editingSetting && !_editingSelector));
+    if (!_screenAsleep && inStaticMenu && (now - _lastActivityMs >= kMenuAutoReturnMs)) {
+        _currentView = ActiveView::MAIN_TRACKER;
+        _needsFullRedraw = true;
+    }
+
     if (!_screenAsleep && !_state->externalPower && !_state->sosActive && _state->screenTimeoutSec > 0) {
         if ((now - _lastActivityMs) >= ((uint32_t)_state->screenTimeoutSec * 1000UL)) {
             sleepScreenNow();
@@ -627,27 +643,57 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
     }
     gfx.setTextDatum(TL_DATUM);
 
-    // 3. GPS (punto + satelites) anclado junto a la capsula de transporte (px=220)
-    const int px = 220, py = 4, pw = 56, ph = 16;
+    // Layout derecho alineado (320 px): Reloj 139..180 | hueco 17..23 px | GPS ..228 | hueco 4 | Transp. 233..282 | hueco 3 | Bat 286..317
+    const int px = 233, py = 4, pw = 50, ph = 16;
 
-    char satStr[6];
-    snprintf(satStr, sizeof(satStr), "%d", _state->satellites);
-    int satTextW = (int)strlen(satStr) * 6;
-    int satTextX = px - 3 - satTextW; // ~4 px visuales hasta el borde de la capsula
-    int satDotX = satTextX - 6;
+    // 3. Minicapsula GPS (Propuesta A: punto fix + satelites + A/M/L, ancho dinamico sin hueco muerto)
+    uint8_t showSats = (_state->satellites > 99) ? 99 : _state->satellites;
+    bool twoDigitSats = (showSats >= 10);
+    const int gy = 4, gh = 16;
+    const int gw = twoDigitSats ? 31 : 25;   // 2 dig: 198..228 (17 px al reloj) | 1 dig: 204..228 (23 px)
+    const int gx = 228 - gw + 1;
+    const int satLitW = twoDigitSats ? 11 : 5;
 
     bool nmeaActive = (now - _state->lastNmeaMs) < 2500 && _state->nmeaSentences > 0;
     uint16_t posDotCol = _state->gpsValid ? TFT_GREEN :
                          (_state->hasValidPosition ? TFT_CYAN :
                          (nmeaActive ? TFT_YELLOW : TFT_RED));
-    gfx.fillCircle(satDotX, 12, 3, posDotCol);
-    gfx.setTextColor(TFT_WHITE, TFT_BLACK);
-    gfx.setCursor(satTextX, 8);
+
+    char modeChar = 'A';
+    uint16_t gBg = 0x0861;
+    uint16_t gBd = _state->gpsValid ? 0x04A0 : TFT_DARKGREY;
+    uint16_t modeCol = _state->gpsValid ? TFT_GREEN : TFT_LIGHTGREY;
+    if (_state->positionMode == PositionMode::MANUAL_FIXED) {
+        modeChar = 'M';
+        gBg = 0x41C0;
+        gBd = TFT_ORANGE;
+        modeCol = TFT_YELLOW;
+    } else if (_state->positionMode == PositionMode::LAST_GPS) {
+        modeChar = 'L';
+        gBg = 0x0169;
+        gBd = TFT_CYAN;
+        modeCol = TFT_CYAN;
+    }
+
+    gfx.fillRoundRect(gx, gy, gw, gh, 3, gBg);
+    gfx.drawRoundRect(gx, gy, gw, gh, 3, gBd);
+    gfx.fillCircle(gx + 5, gy + 8, 2, posDotCol); // gx+3..gx+7 (pad izq 2 px)
+
+    char satStr[4];
+    snprintf(satStr, sizeof(satStr), "%u", (unsigned)showSats);
+    gfx.setTextColor(TFT_WHITE, gBg);
+    gfx.setCursor(gx + 10, gy + 4);               // gap 2 px tras punto; 10..14 (1 dig) o 10..20 (2 dig)
     gfx.print(satStr);
 
-    // 4. Capsula tactil de Modo de Transporte + destello/flecha animada TX/ACK (x=220..276, w=56, h=16)
+    char modeStr[2] = { modeChar, '\0' };
+    gfx.setTextColor(modeCol, gBg);
+    gfx.setCursor(gx + 10 + satLitW + 2, gy + 4); // gap 2 px tras sats; pad der 2 px hasta gx+gw-1
+    gfx.print(modeStr);
+
+    // 4. Capsula tactil de Modo de Transporte + destello/flecha animada TX/ACK (x=233..282, w=50, h=16)
     int bars = (_state->wifiRssi > -60) ? 3 : (_state->wifiRssi > -75) ? 2 : 1;
-    const int arrowCx = px + 42;
+    const int arrowCx = px + 38;                  // 35..41 (pad der 7 px)
+    const int barsX0 = px + 33;                   // 3 barras en px+33..px+43 (pad der 5 px)
 
     uint16_t txBg = 0, txBd = 0, txIconCol = TFT_WHITE;
     if (txActive) {
@@ -679,13 +725,14 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
         uint16_t dtCol = _state->loraEnabled ? TFT_GREEN : TFT_RED;
         gfx.fillRoundRect(px, py, pw, ph, 3, bgCol);
         gfx.drawRoundRect(px, py, pw, ph, 3, bdCol);
-        gfx.fillCircle(px + 9, py + 8, 2, dtCol);
         gfx.setTextColor(TFT_WHITE, bgCol);
-        gfx.setCursor(px + 16, py + 4);
         if (txActive) {
+            gfx.setCursor(px + 8, py + 4);
             gfx.print("RF");
             drawCapsuleTxIcon(gfx, arrowCx, py, txKind, txPhase, txIconCol);
         } else {
+            gfx.fillCircle(px + 6, py + 8, 2, dtCol);
+            gfx.setCursor(px + 13, py + 4);
             gfx.print(_state->loraEnabled ? "RF ON" : "RF SL");
         }
     } else if (_state->transportMode == TransportMode::WIFI_IS) {
@@ -693,7 +740,7 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
             gfx.fillRoundRect(px, py, pw, ph, 3, txBg);
             gfx.drawRoundRect(px, py, pw, ph, 3, txBd);
             gfx.setTextColor(TFT_WHITE, txBg);
-            gfx.setCursor(px + 9, py + 4);
+            gfx.setCursor(px + 8, py + 4);
             gfx.print("IS");
             drawCapsuleTxIcon(gfx, arrowCx, py, txKind, txPhase, txIconCol);
         } else if (!_state->wifiEnabled) {
@@ -721,7 +768,7 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
             gfx.print("IS");
             for (int b = 0; b < 3; b++) {
                 int bh = 4 + b * 3;
-                gfx.fillRect(px + 36 + b * 4, py + 12 - bh, 3, bh, (b < bars) ? barCol : TFT_DARKGREY);
+                gfx.fillRect(barsX0 + b * 4, py + 12 - bh, 3, bh, (b < bars) ? barCol : TFT_DARKGREY);
             }
         }
     } else if (_state->transportMode == TransportMode::RF_WIFI_MAP) {
@@ -730,7 +777,7 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
             gfx.fillRoundRect(px, py, pw, ph, 3, txBg);
             gfx.drawRoundRect(px, py, pw, ph, 3, txBd);
             gfx.setTextColor(TFT_WHITE, txBg);
-            gfx.setCursor(px + 7, py + 4);
+            gfx.setCursor(px + 6, py + 4);
             gfx.print("HRF");
             drawCapsuleTxIcon(gfx, arrowCx, py, txKind, txPhase, txIconCol);
         } else {
@@ -744,11 +791,16 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
                                                      : (_state->wifiEnabled ? TFT_YELLOW : TFT_RED);
             gfx.fillRoundRect(px, py, pw, ph, 3, bgCol);
             gfx.drawRoundRect(px, py, pw, ph, 3, bdCol);
-            gfx.fillCircle(px + 6, py + 8, 2, wifiDot);
-            gfx.setTextDatum(MC_DATUM);
+            gfx.fillCircle(px + 5, py + 8, 2, wifiDot); // px+3..px+7
             gfx.setTextColor(TFT_WHITE, bgCol);
-            gfx.drawString(_state->loraEnabled ? "HYB RF" : "HYB!", px + pw / 2 + 2, py + ph / 2);
-            gfx.setTextDatum(TL_DATUM);
+            if (_state->loraEnabled) {
+                gfx.setCursor(px + 10, py + 4);         // px+10..px+44 (gap 2 px tras punto, pad der 4 px)
+                gfx.print("HYB RF");
+            } else {
+                gfx.setTextDatum(MC_DATUM);
+                gfx.drawString("HYB!", px + 28, py + ph / 2);
+                gfx.setTextDatum(TL_DATUM);
+            }
         }
     } else {
         // HYBRID (enrutamiento asimetrico: IS + respaldo RF)
@@ -756,7 +808,7 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
             gfx.fillRoundRect(px, py, pw, ph, 3, txBg);
             gfx.drawRoundRect(px, py, pw, ph, 3, txBd);
             gfx.setTextColor(TFT_WHITE, txBg);
-            gfx.setCursor(px + 7, py + 4);
+            gfx.setCursor(px + 6, py + 4);
             gfx.print("HYB");
             drawCapsuleTxIcon(gfx, arrowCx, py, txKind, txPhase, txIconCol);
         } else if (_state->wifiConnected) {
@@ -766,11 +818,11 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
             gfx.fillRoundRect(px, py, pw, ph, 3, bgCol);
             gfx.drawRoundRect(px, py, pw, ph, 3, bdCol);
             gfx.setTextColor(TFT_WHITE, bgCol);
-            gfx.setCursor(px + 7, py + 4);
+            gfx.setCursor(px + 6, py + 4);
             gfx.print("HYB");
             for (int b = 0; b < 3; b++) {
                 int bh = 4 + b * 3;
-                gfx.fillRect(px + 36 + b * 4, py + 12 - bh, 3, bh, (b < bars) ? barCol : TFT_DARKGREY);
+                gfx.fillRect(barsX0 + b * 4, py + 12 - bh, 3, bh, (b < bars) ? barCol : TFT_DARKGREY);
             }
         } else {
             uint16_t bgCol = _state->loraEnabled ? 0x02A0 : 0x8200;
@@ -784,20 +836,24 @@ void UIManager::drawTopBar(TFT_eSprite& gfx) {
         }
     }
 
-    // 5. Bateria — x=281..317
-    int bx = 281, by = 5, bw = 34, bh = 14;
+    // 5. Bateria — x=286..317 (cuerpo 30 px + borne 2 px, margen der 2 px)
+    // En USB el ADC mide el riel de carga (~4.7-4.9 V), no la celda Li-Po: mostrar "USB" sobre petroleo (6.88:1)
+    int bx = 286, by = 5, bw = 30, bh = 14;
     gfx.drawRect(bx, by, bw, bh, TFT_WHITE);
     gfx.fillRect(bx + bw, by + 4, 2, 6, TFT_WHITE);
 
-    uint16_t batCol = _state->externalPower ? TFT_CYAN :
-                      (_state->batteryPct > 25 ? 0x03E0 : TFT_RED);
-    int fillW = map(constrain(_state->batteryPct, 0, 100), 0, 100, 0, bw - 4);
-    if (fillW > 0) {
-        gfx.fillRect(bx + 2, by + 2, fillW, bh - 4, batCol);
+    char batStr[8];
+    if (_state->externalPower) {
+        gfx.fillRect(bx + 2, by + 2, bw - 4, bh - 4, 0x02F3);
+        strncpy(batStr, "USB", sizeof(batStr));
+    } else {
+        uint16_t batCol = (_state->batteryPct > 25) ? 0x03E0 : TFT_RED;
+        int fillW = map(constrain(_state->batteryPct, 0, 100), 0, 100, 0, bw - 4);
+        if (fillW > 0) {
+            gfx.fillRect(bx + 2, by + 2, fillW, bh - 4, batCol);
+        }
+        snprintf(batStr, sizeof(batStr), "%u%%", (unsigned)constrain(_state->batteryPct, 0, 100));
     }
-
-    char batStr[10];
-    snprintf(batStr, sizeof(batStr), "%d%%%s", _state->batteryPct, _state->externalPower ? "+" : "");
     gfx.setTextDatum(MC_DATUM);
     gfx.setTextColor(TFT_WHITE);
     gfx.drawString(batStr, bx + bw / 2, by + bh / 2);
@@ -914,7 +970,7 @@ void UIManager::drawNewChatModal(TFT_eSprite& gfx) {
             gfx.print("* APRSThursday (HOTG -> ANSRVR)");
         } else if (i == kApSpotPresetIdx) {
             gfx.setTextColor(TFT_CYAN, bg);
-            gfx.print("* APSPOT (Spot *OTA / APTEST)");
+            gfx.print("* APSPOT (Spot POTA/SOTA/WWFF)");
         } else {
             gfx.setTextColor(TFT_YELLOW, bg);
             gfx.print("+ ESCRIBIR INDICATIVO LIBRE...");

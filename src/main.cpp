@@ -4,6 +4,7 @@
 #include <Wire.h>
 #include <TinyGPSPlus.h>
 #include <ctime>
+#include <sys/time.h>
 #include <cmath>
 #include <esp_system.h>
 #include <esp_sleep.h>
@@ -107,6 +108,33 @@ static uint8_t lipoMvToPct(uint32_t mv) {
         }
     }
     return 100;
+}
+
+// Conversion civil->epoch UTC (Howard Hinnant), sin depender de TZ ni mktime()
+static int64_t daysFromCivil(int y, unsigned m, unsigned d) {
+    y -= (m <= 2) ? 1 : 0;
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (153U * (m + (m > 2 ? -3 : 9)) + 2U) / 5U + d - 1U;
+    const unsigned doe = yoe * 365U + yoe / 4U - yoe / 100U + doy;
+    return (int64_t)era * 146097LL + (int64_t)doe - 719468LL;
+}
+
+static bool gpsCivilToUtcEpoch(int year, int month, int day,
+                               int hour, int min, int sec, time_t& outEpoch) {
+    if (year < 2024 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31 ||
+        hour < 0 || hour > 23 || min < 0 || min > 59 || sec < 0 || sec > 59) {
+        return false;
+    }
+    static const uint8_t kDaysInMonth[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    bool isLeap = ((year % 4 == 0) && (year % 100 != 0)) || (year % 400 == 0);
+    int maxDay = (int)kDaysInMonth[month - 1] + ((month == 2 && isLeap) ? 1 : 0);
+    if (day > maxDay) return false;
+    int64_t days = daysFromCivil(year, (unsigned)month, (unsigned)day);
+    int64_t secs = days * 86400LL + (int64_t)hour * 3600LL + (int64_t)min * 60LL + (int64_t)sec;
+    if (secs < 1700000000LL) return false;
+    outEpoch = (time_t)secs;
+    return true;
 }
 
 void formatLocalTimeFromUtc(int hourUtc, int minUtc, int8_t offsetHours, char* out, size_t len) {
@@ -307,7 +335,10 @@ void resolveActivePosition() {
 
     bool hasManual = (fabs(sysState.manualLat) > 0.001 || fabs(sysState.manualLon) > 0.001);
 
-    if (sysState.positionMode == PositionMode::MANUAL_FIXED) {
+    if (sysState.sosActive && sysState.gpsValid) {
+        // Regla de seguridad: en SOS priorizar siempre GPS_LIVE real si hay fix valido
+        useLive = true;
+    } else if (sysState.positionMode == PositionMode::MANUAL_FIXED) {
         if (hasManual) useManual = true;
         else if (sysState.gpsValid) useLive = true;
         else if (sysState.hasLastGps) useLast = true;
@@ -410,6 +441,10 @@ void networkAndMapTask(void* pvParameters) {
             double cLon = sysState.mapCenterLon != 0.0 ? sysState.mapCenterLon :
                           (sysState.hasValidPosition ? sysState.lon : sysState.manualLon);
 
+            if (fabs(cLat) <= 0.001 && fabs(cLon) <= 0.001) {
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
             double totalPx = (double)(1 << z) * 256.0;
             int64_t gx0 = (int64_t)floor((cLon + 180.0) / 360.0 * totalPx) - 160;
             double latRad = radians(cLat);
@@ -444,6 +479,7 @@ void networkAndMapTask(void* pvParameters) {
             lastBgPrefetch = millis();
             double lat = sysState.hasValidPosition ? sysState.lat : sysState.manualLat;
             double lon = sysState.hasValidPosition ? sysState.lon : sysState.manualLon;
+            if (fabs(lat) > 0.001 || fabs(lon) > 0.001) {
             int cx, cy;
             mapMgr.latLonToTile(lat, lon, 14, cx, cy);
             MapLayer bgLayer = sysState.mapLayer;
@@ -454,6 +490,7 @@ void networkAndMapTask(void* pvParameters) {
                     transportMgr.loopNetwork();
                     vTaskDelay(pdMS_TO_TICKS(400));
                 }
+            }
             }
         }
 
@@ -561,7 +598,7 @@ void setup() {
     delay(350);
 
     pinMode(TRACKBALL_CLICK, INPUT_PULLUP);
-    Serial.println("[BOOT] CA3EAP T-Deck iniciado correctamente");
+    Serial.println("[BOOT] TDeck-APRS iniciado correctamente");
 
     xTaskCreatePinnedToCore(
         networkAndMapTask,
@@ -694,6 +731,34 @@ void loop() {
                          "%02d/%02d %02d:%02d",
                          gps.date.day(), gps.date.month(),
                          lastUtcHour, lastUtcMin);
+
+                if (gps.time.age() <= 2000UL && gps.date.age() <= 2000UL) {
+                    static uint32_t lastGpsRtcSyncMs = 0;
+                    static bool gpsRtcLogged = false;
+                    uint32_t rtcNowMs = millis();
+                    time_t gpsEpoch = 0;
+                    if (gpsCivilToUtcEpoch(gps.date.year(), gps.date.month(), gps.date.day(),
+                                           lastUtcHour, lastUtcMin, gps.time.second(), gpsEpoch)) {
+                        time_t sysEpoch = time(nullptr);
+                        bool clockUnset = (sysEpoch < 1700000000L);
+                        int64_t drift = (int64_t)gpsEpoch - (int64_t)sysEpoch;
+                        if (clockUnset ||
+                            ((lastGpsRtcSyncMs == 0 || (rtcNowMs - lastGpsRtcSyncMs >= 300000UL)) &&
+                             (drift > 2 || drift < -2))) {
+                            struct timeval tv{};
+                            tv.tv_sec = gpsEpoch;
+                            tv.tv_usec = 0;
+                            settimeofday(&tv, nullptr);
+                            lastGpsRtcSyncMs = (rtcNowMs == 0) ? 1UL : rtcNowMs;
+                            if (!gpsRtcLogged) {
+                                gpsRtcLogged = true;
+                                DebugLog::logf(DebugCat::GPS, false, "RTC sync GPS %04d-%02d-%02d %02d:%02dZ",
+                                               gps.date.year(), gps.date.month(), gps.date.day(),
+                                               lastUtcHour, lastUtcMin);
+                            }
+                        }
+                    }
+                }
             }
         }
     }

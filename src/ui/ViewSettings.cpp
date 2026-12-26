@@ -12,6 +12,7 @@ bool UIManager::isEditableTextSetting(int row) const {
             row == SET_COMMENT ||
             row == SET_MAN_GRID ||
             (row >= SET_MAN_LAT && row <= SET_MAN_ALT) ||
+            row == SET_LORA_CUSTOM_FREQ ||
             (row >= SET_W1_SSID && row <= SET_W3_PASS) ||
             row == SET_MAP_API_KEY);
 }
@@ -179,7 +180,8 @@ void UIManager::startEditingSetting() {
         case SET_MAN_GRID:    _settingEditBuf = String(_state->manualGrid); break;
         case SET_MAN_LAT:     _settingEditBuf = String(_state->manualLat, 5); break;
         case SET_MAN_LON:     _settingEditBuf = String(_state->manualLon, 5); break;
-        case SET_MAN_ALT:     _settingEditBuf = String((int)round(_state->manualAltM)); break;
+        case SET_MAN_ALT:          _settingEditBuf = String((int)round(_state->manualAltM)); break;
+        case SET_LORA_CUSTOM_FREQ: _settingEditBuf = String(_state->loraCustomFreqMhz, 3); break;
         case SET_W1_SSID:     _settingEditBuf = String(_state->wifiSsids[0]); break;
         case SET_W1_PASS:     _settingEditBuf = String(_state->wifiPasses[0]); break;
         case SET_W2_SSID:     _settingEditBuf = String(_state->wifiSsids[1]); break;
@@ -217,7 +219,7 @@ void UIManager::commitEditingSetting() {
                 _config->latLonToMaidenhead(gLat, gLon, _state->manualGrid);
                 showToast("Grid -> Coordenadas OK");
             } else {
-                showToast("Grid invalido (ej: FF46qn)");
+                showToast("Grid invalido (ej: JJ00aa)");
                 _editingSetting = false;
                 _needsFullRedraw = true;
                 return;
@@ -226,24 +228,49 @@ void UIManager::commitEditingSetting() {
         }
         case SET_MAN_LAT: {
             double v = _settingEditBuf.toDouble();
-            if (v >= -90.0 && v <= 90.0) {
+            if (std::isfinite(v) && v >= -90.0 && v <= 90.0) {
                 _state->manualLat = v;
-                _config->latLonToMaidenhead(_state->manualLat, _state->manualLon, _state->manualGrid);
+                if (fabs(_state->manualLat) > 0.001 || fabs(_state->manualLon) > 0.001) {
+                    _config->latLonToMaidenhead(_state->manualLat, _state->manualLon, _state->manualGrid);
+                } else {
+                    _state->manualGrid[0] = '\0';
+                }
             }
             break;
         }
         case SET_MAN_LON: {
             double v = _settingEditBuf.toDouble();
-            if (v >= -180.0 && v <= 180.0) {
+            if (std::isfinite(v) && v >= -180.0 && v <= 180.0) {
                 _state->manualLon = v;
-                _config->latLonToMaidenhead(_state->manualLat, _state->manualLon, _state->manualGrid);
+                if (fabs(_state->manualLat) > 0.001 || fabs(_state->manualLon) > 0.001) {
+                    _config->latLonToMaidenhead(_state->manualLat, _state->manualLon, _state->manualGrid);
+                } else {
+                    _state->manualGrid[0] = '\0';
+                }
             }
             break;
         }
         case SET_MAN_ALT: {
             float v = _settingEditBuf.toFloat();
-            if (v >= -500.0f && v <= 9000.0f) _state->manualAltM = v;
+            if (std::isfinite(v) && v >= -500.0f && v <= 9000.0f) _state->manualAltM = v;
             break;
+        }
+        case SET_LORA_CUSTOM_FREQ: {
+            float v = _settingEditBuf.toFloat();
+            if (!std::isfinite(v) || v < 420.0f || v > 450.0f) {
+                showToast("Rango 70cm: 420-450 MHz");
+                _editingSetting = false;
+                _needsFullRedraw = true;
+                return;
+            }
+            _state->loraCustomFreqMhz = v;
+            _state->loraRegionIdx = 3;
+            _state->radioConfigDirty = true;
+            _editingSetting = false;
+            _config->save(*_state);
+            showToast((v < 430.0f || v > 440.0f) ? "Fuera 430-440: verif. RX/ROE" : "Freq custom guardada");
+            _needsFullRedraw = true;
+            return;
         }
         case SET_W1_SSID:     strncpy(_state->wifiSsids[0], _settingEditBuf.c_str(), 32); _state->wifiSsids[0][32] = '\0'; break;
         case SET_W1_PASS:     strncpy(_state->wifiPasses[0], _settingEditBuf.c_str(), 32); _state->wifiPasses[0][32] = '\0'; break;
@@ -303,6 +330,11 @@ void UIManager::cycleSettingValue(int delta) {
             _state->positionMode = (PositionMode)pm;
             break;
         }
+        case SET_POS_AMBIGUITY: {
+            int pa = ((int)_state->posAmbiguity + delta + 4) % 4;
+            _state->posAmbiguity = (uint8_t)pa;
+            break;
+        }
         case SET_TRANSPORT: {
             int m = ((int)_state->transportMode + delta + 4) % 4;
             _state->transportMode = (TransportMode)m;
@@ -310,6 +342,10 @@ void UIManager::cycleSettingValue(int delta) {
         }
         case SET_LORA:
             _transport->setLoraPower(!_state->loraEnabled);
+            break;
+        case SET_LORA_REGION:
+            _state->loraRegionIdx = (_state->loraRegionIdx + delta + 4) % 4;
+            _state->radioConfigDirty = true;
             break;
         case SET_LORA_FREQ:
             _state->loraFreqIdx = (_state->loraFreqIdx + delta + ConfigManager::kLoRaFreqCount) % ConfigManager::kLoRaFreqCount;
@@ -391,6 +427,7 @@ void UIManager::drawSettingsView(TFT_eSprite& gfx) {
         "Simbolo Est. Fija",
         "Comentario APRS",
         "Origen Posicion",
+        "Ambiguedad APRS",
         "Grid Maidenhead",
         "Latitud Manual",
         "Longitud Manual",
@@ -398,7 +435,9 @@ void UIManager::drawSettingsView(TFT_eSprite& gfx) {
         "Copiar GPS->Manual",
         "Modo Transporte",
         "Radio LoRa SX1262",
+        "Region LoRa 70cm",
         "Frecuencia UHF",
+        "Freq Custom MHz",
         "Potencia TX LoRa",
         "Path APRS",
         "Servidor APRS-IS",
@@ -469,7 +508,15 @@ void UIManager::drawSettingsView(TFT_eSprite& gfx) {
                          _state->positionMode == PositionMode::AUTO_PRIO ? "AUTO GPS>MAN" :
                          _state->positionMode == PositionMode::LAST_GPS ? "ULTIMO GPS" : "MANUAL FIJA");
                 break;
-            case SET_MAN_GRID:    snprintf(rawVal, sizeof(rawVal), "[%s]", _state->manualGrid); break;
+            case SET_POS_AMBIGUITY:
+                snprintf(rawVal, sizeof(rawVal), "%s",
+                         _state->posAmbiguity == 0 ? "Exacta" :
+                         _state->posAmbiguity == 1 ? "~185m (1)" :
+                         _state->posAmbiguity == 2 ? "~1.8km (2)" : "~18km (3)");
+                break;
+            case SET_MAN_GRID:
+                snprintf(rawVal, sizeof(rawVal), "[%s]", _state->manualGrid[0] ? _state->manualGrid : "sin fijar");
+                break;
             case SET_MAN_LAT:     snprintf(rawVal, sizeof(rawVal), "[%.5f]", _state->manualLat); break;
             case SET_MAN_LON:     snprintf(rawVal, sizeof(rawVal), "[%.5f]", _state->manualLon); break;
             case SET_MAN_ALT:     snprintf(rawVal, sizeof(rawVal), "[%.0f m]", _state->manualAltM); break;
@@ -481,7 +528,14 @@ void UIManager::drawSettingsView(TFT_eSprite& gfx) {
                          _state->transportMode == TransportMode::WIFI_IS ? "APRS-IS" : "HIBRIDO");
                 break;
             case SET_LORA:        snprintf(rawVal, sizeof(rawVal), "%s", _state->loraEnabled ? "ON" : "SLEEP"); break;
+            case SET_LORA_REGION:
+                snprintf(rawVal, sizeof(rawVal), "%s",
+                         _state->loraRegionIdx == 0 ? "R1 (EU/AF)" :
+                         _state->loraRegionIdx == 1 ? "R2 (Americas)" :
+                         _state->loraRegionIdx == 2 ? "R3 (APAC)" : "CUSTOM 70cm");
+                break;
             case SET_LORA_FREQ:   snprintf(rawVal, sizeof(rawVal), "%s", _config->getLoRaFreqLabel(_state->loraFreqIdx)); break;
+            case SET_LORA_CUSTOM_FREQ: snprintf(rawVal, sizeof(rawVal), "[%.3f MHz]", _state->loraCustomFreqMhz); break;
             case SET_LORA_POWER:  snprintf(rawVal, sizeof(rawVal), "%s", _config->getLoRaPowerLabel(_state->loraPowerIdx)); break;
             case SET_APRS_PATH:   snprintf(rawVal, sizeof(rawVal), "%s", _config->getAprsPathLabel(_state->aprsPathIdx)); break;
             case SET_APRS_SERVER: snprintf(rawVal, sizeof(rawVal), "%.18s", _config->getAprsIsServer(_state->aprsIsServerIdx)); break;
@@ -523,9 +577,11 @@ void UIManager::drawSettingsView(TFT_eSprite& gfx) {
             snprintf(val, sizeof(val), "%s", rawVal);
         }
 
-        bool isInactiveSsidRow = (idx >= SET_SSID_WALK && idx <= SET_SSID_FIXED && !_state->autoSsidByMode && !isThisSelEditing);
+        bool isInactiveRow = ((idx >= SET_SSID_WALK && idx <= SET_SSID_FIXED && !_state->autoSsidByMode) ||
+                              (idx == SET_LORA_CUSTOM_FREQ && _state->loraRegionIdx != 3) ||
+                              (idx == SET_LORA_FREQ && _state->loraRegionIdx == 3)) && !isThisSelEditing;
         uint16_t valCol = (idx == SET_LORA && !_state->loraEnabled && !isThisSelEditing) ? TFT_ORANGE
-                        : (isInactiveSsidRow ? TFT_DARKGREY : TFT_YELLOW);
+                        : (isInactiveRow ? TFT_DARKGREY : TFT_YELLOW);
         gfx.setTextColor(valCol, bg);
         gfx.setCursor(164, y + 5);
         gfx.print(val);

@@ -46,6 +46,7 @@ enum SettingRowId : uint8_t {
     SET_SYM_FIXED,
     SET_COMMENT,
     SET_POS_MODE,
+    SET_POS_AMBIGUITY,
     SET_MAN_GRID,
     SET_MAN_LAT,
     SET_MAN_LON,
@@ -53,7 +54,9 @@ enum SettingRowId : uint8_t {
     SET_COPY_GPS,
     SET_TRANSPORT,
     SET_LORA,
+    SET_LORA_REGION,
     SET_LORA_FREQ,
+    SET_LORA_CUSTOM_FREQ,
     SET_LORA_POWER,
     SET_APRS_PATH,
     SET_APRS_SERVER,
@@ -91,6 +94,7 @@ public:
     static constexpr size_t kComposeSize2MaxChars = 25;
     static constexpr size_t kComposeCharsPerLine = 50;
     static constexpr size_t kMaxChatDrafts = 8;
+    static constexpr uint32_t kMenuAutoReturnMs = 30000UL;
 
     bool begin(SemaphoreHandle_t spiMutex, SystemState* state,
                MessageStore* store, TransportManager* transport,
@@ -204,6 +208,7 @@ private:
     const char* headingToCardinal(float deg);
     const char* getOperatingModeName(OperatingMode m);
     void cycleOperatingMode(int delta);
+    void toggleGpsManualMode();
     void applyTransportMode(TransportMode mode);
     void cycleTransportMode();
     void recordQsoStartTime();

@@ -19,9 +19,9 @@ static const float kLoRaFreqValues[ConfigManager::kLoRaFreqCount] = {
 };
 
 static const char* kLoRaFreqLabels[ConfigManager::kLoRaFreqCount] = {
-    "433.775 Chile/EU",
-    "433.900 UHF Alt1",
-    "432.500 UHF Sat",
+    "433.775 R1/R2/R3",
+    "433.900 R1/Alt1",
+    "432.500 UHF Alt",
     "434.855 UHF Alt2"
 };
 
@@ -244,6 +244,7 @@ void ConfigManager::load(SystemState& state) {
     uint8_t rawSndMode     = prefs.getUChar("snd_al", (uint8_t)SoundAlertMode::ALL);
     state.operatingMode    = (rawOpMode <= 3) ? (OperatingMode)rawOpMode : OperatingMode::WALK;
     state.positionMode     = (rawPosMode <= 2) ? (PositionMode)rawPosMode : PositionMode::AUTO_PRIO;
+    state.posAmbiguity     = min((uint8_t)3, prefs.getUChar("pos_amb", DEFAULT_POS_AMBIGUITY));
     state.soundAlertMode   = (rawSndMode <= 2) ? (SoundAlertMode)rawSndMode : SoundAlertMode::ALL;
     uint8_t rawMapLayer    = prefs.getUChar("map_lyr", (uint8_t)MapLayer::OSM);
     state.mapLayer         = (rawMapLayer < (uint8_t)MapLayer::COUNT) ? (MapLayer)rawMapLayer : MapLayer::OSM;
@@ -258,6 +259,11 @@ void ConfigManager::load(SystemState& state) {
     state.utcOffsetHours   = prefs.getChar("utc_off", LOCAL_UTC_OFFSET_HOURS);
 
     state.loraFreqIdx      = prefs.getUChar("l_freq", 0) % kLoRaFreqCount;
+    state.loraRegionIdx    = min((uint8_t)3, prefs.getUChar("l_reg", DEFAULT_LORA_REGION_IDX));
+    float rawCustomFreq    = prefs.getFloat("l_cfreq", DEFAULT_LORA_CUSTOM_FREQ_MHZ);
+    state.loraCustomFreqMhz = (std::isfinite(rawCustomFreq) && rawCustomFreq >= 420.0f && rawCustomFreq <= 450.0f)
+                                  ? rawCustomFreq : DEFAULT_LORA_CUSTOM_FREQ_MHZ;
+    state.uiLang           = min((uint8_t)1, prefs.getUChar("ui_lang", 0));
     state.loraPowerIdx     = prefs.getUChar("l_pwr", 0) % kLoRaPowerCount;
 
     uint8_t rawPath        = prefs.getUChar("a_path", DEFAULT_APRS_PATH_IDX);
@@ -278,7 +284,11 @@ void ConfigManager::load(SystemState& state) {
     state.manualLat        = prefs.getDouble("man_lat", DEFAULT_MANUAL_LAT);
     state.manualLon        = prefs.getDouble("man_lon", DEFAULT_MANUAL_LON);
     state.manualAltM       = prefs.getFloat("man_alt", DEFAULT_MANUAL_ALT_M);
-    latLonToMaidenhead(state.manualLat, state.manualLon, state.manualGrid);
+    if (fabs(state.manualLat) > 0.001 || fabs(state.manualLon) > 0.001) {
+        latLonToMaidenhead(state.manualLat, state.manualLon, state.manualGrid);
+    } else {
+        state.manualGrid[0] = '\0';
+    }
 
     state.hasLastGps       = prefs.getBool("has_lgps", false);
     state.lastGpsLat       = prefs.getDouble("lgps_lat", state.manualLat);
@@ -328,6 +338,7 @@ void ConfigManager::save(const SystemState& state) {
     prefs.putUChar("tmode", (uint8_t)state.transportMode);
     prefs.putUChar("op_mode", (uint8_t)state.operatingMode);
     prefs.putUChar("pos_mode", (uint8_t)state.positionMode);
+    prefs.putUChar("pos_amb", min((uint8_t)3, state.posAmbiguity));
     prefs.putUChar("snd_al", (uint8_t)state.soundAlertMode);
     prefs.putUChar("map_lyr", (uint8_t)state.mapLayer);
     prefs.putBool("lora_on", state.loraEnabled);
@@ -340,6 +351,11 @@ void ConfigManager::save(const SystemState& state) {
     prefs.putChar("utc_off", state.utcOffsetHours);
 
     prefs.putUChar("l_freq", state.loraFreqIdx % kLoRaFreqCount);
+    prefs.putUChar("l_reg", min((uint8_t)3, state.loraRegionIdx));
+    float safeCfreq = (std::isfinite(state.loraCustomFreqMhz) && state.loraCustomFreqMhz >= 420.0f && state.loraCustomFreqMhz <= 450.0f)
+                          ? state.loraCustomFreqMhz : DEFAULT_LORA_CUSTOM_FREQ_MHZ;
+    prefs.putFloat("l_cfreq", safeCfreq);
+    prefs.putUChar("ui_lang", min((uint8_t)1, state.uiLang));
     prefs.putUChar("l_pwr", state.loraPowerIdx % kLoRaPowerCount);
     prefs.putUChar("a_path", safePath);
     prefs.putUChar("a_srv", state.aprsIsServerIdx % kAprsServerCount);
@@ -423,12 +439,18 @@ bool ConfigManager::exportToSd(const SystemState& state) {
         f.printf("  \"ssidFixed\": %u,\n", (unsigned)min((uint8_t)15, state.modeSsids[3]));
         f.print("  \"comment\": "); writeJsonEscaped(f, state.aprsComment); f.println(",");
         f.printf("  \"positionMode\": %u,\n", (unsigned)state.positionMode);
+        f.printf("  \"posAmbiguity\": %u,\n", (unsigned)min((uint8_t)3, state.posAmbiguity));
         f.printf("  \"manualLat\": %.6f,\n", state.manualLat);
         f.printf("  \"manualLon\": %.6f,\n", state.manualLon);
         f.printf("  \"manualAltM\": %.1f,\n", state.manualAltM);
         f.print("  \"manualGrid\": "); writeJsonEscaped(f, state.manualGrid); f.println(",");
         f.printf("  \"transportMode\": %u,\n", (unsigned)state.transportMode);
+        f.printf("  \"loraRegionIdx\": %u,\n", (unsigned)min((uint8_t)3, state.loraRegionIdx));
         f.printf("  \"loraFreqIdx\": %u,\n", (unsigned)state.loraFreqIdx);
+        f.printf("  \"loraCustomFreqMhz\": %.3f,\n",
+                 (std::isfinite(state.loraCustomFreqMhz) && state.loraCustomFreqMhz >= 420.0f && state.loraCustomFreqMhz <= 450.0f)
+                     ? state.loraCustomFreqMhz : DEFAULT_LORA_CUSTOM_FREQ_MHZ);
+        f.printf("  \"uiLang\": %u,\n", (unsigned)min((uint8_t)1, state.uiLang));
         f.printf("  \"loraPowerIdx\": %u,\n", (unsigned)state.loraPowerIdx);
         f.printf("  \"aprsPathIdx\": %u,\n", (unsigned)safePath);
         f.printf("  \"aprsIsServerIdx\": %u,\n", (unsigned)state.aprsIsServerIdx);
@@ -594,17 +616,18 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
         state.aprsComment[sizeof(state.aprsComment) - 1] = '\0';
     }
     if (parseJsonInt(json, "positionMode", iVal)) state.positionMode = (PositionMode)(constrain(iVal, 0, 2));
+    if (parseJsonInt(json, "posAmbiguity", iVal)) state.posAmbiguity = (uint8_t)constrain(iVal, 0, 3);
     bool hasLat = false;
     bool hasLon = false;
-    if (parseJsonDouble(json, "manualLat", dVal) && dVal >= -90.0 && dVal <= 90.0) {
+    if (parseJsonDouble(json, "manualLat", dVal) && std::isfinite(dVal) && dVal >= -90.0 && dVal <= 90.0) {
         state.manualLat = dVal;
         hasLat = true;
     }
-    if (parseJsonDouble(json, "manualLon", dVal) && dVal >= -180.0 && dVal <= 180.0) {
+    if (parseJsonDouble(json, "manualLon", dVal) && std::isfinite(dVal) && dVal >= -180.0 && dVal <= 180.0) {
         state.manualLon = dVal;
         hasLon = true;
     }
-    if (parseJsonDouble(json, "manualAltM", dVal)) state.manualAltM = (float)dVal;
+    if (parseJsonDouble(json, "manualAltM", dVal) && std::isfinite(dVal)) state.manualAltM = (float)dVal;
 
     if (parseJsonString(json, "manualGrid", buf, sizeof(buf))) {
         trimInPlace(buf);
@@ -619,10 +642,19 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
             }
         }
     }
-    latLonToMaidenhead(state.manualLat, state.manualLon, state.manualGrid);
+    if (fabs(state.manualLat) > 0.001 || fabs(state.manualLon) > 0.001) {
+        latLonToMaidenhead(state.manualLat, state.manualLon, state.manualGrid);
+    } else {
+        state.manualGrid[0] = '\0';
+    }
 
     if (parseJsonInt(json, "transportMode", iVal)) state.transportMode = (TransportMode)(constrain(iVal, 0, 3));
+    if (parseJsonInt(json, "loraRegionIdx", iVal)) state.loraRegionIdx = (uint8_t)constrain(iVal, 0, 3);
     if (parseJsonInt(json, "loraFreqIdx", iVal)) state.loraFreqIdx = (uint8_t)constrain(iVal, 0, kLoRaFreqCount - 1);
+    if (parseJsonDouble(json, "loraCustomFreqMhz", dVal) && std::isfinite(dVal) && dVal >= 420.0 && dVal <= 450.0) {
+        state.loraCustomFreqMhz = (float)dVal;
+    }
+    if (parseJsonInt(json, "uiLang", iVal)) state.uiLang = (uint8_t)constrain(iVal, 0, 1);
     if (parseJsonInt(json, "loraPowerIdx", iVal)) state.loraPowerIdx = (uint8_t)constrain(iVal, 0, kLoRaPowerCount - 1);
     if (parseJsonInt(json, "aprsPathIdx", iVal)) {
         state.aprsPathIdx = (iVal >= 0 && iVal < kAprsPathCount) ? (uint8_t)iVal : DEFAULT_APRS_PATH_IDX;

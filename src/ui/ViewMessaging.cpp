@@ -1,4 +1,18 @@
 #include "UIManager.h"
+#include <ctime>
+
+static void formatBubbleTimestamp(uint32_t epochUtc, int8_t offsetHours, char* out, size_t len) {
+    if (!out || len == 0) return;
+    out[0] = '\0';
+    if (epochUtc < 1700000000UL) return;
+    int64_t shifted = (int64_t)epochUtc + (int64_t)offsetHours * 3600LL;
+    time_t localEpoch = (time_t)shifted;
+    struct tm tmBuf{};
+    gmtime_r(&localEpoch, &tmBuf);
+    snprintf(out, len, "%02d/%02d %02d:%02d",
+             tmBuf.tm_mday, tmBuf.tm_mon + 1,
+             tmBuf.tm_hour, tmBuf.tm_min);
+}
 
 static int wrapBubbleLines(const String& text, int maxChars, String outLines[], int maxLines) {
     int textLen = (int)text.length();
@@ -435,6 +449,15 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
             gfx.setTextColor(TFT_CYAN, bgCol);
             gfx.setCursor(boxX + 6, boxY + 3);
             gfx.print(m.peer);
+        }
+
+        char tsBuf[16];
+        formatBubbleTimestamp(m.epochUtc, _state->utcOffsetHours, tsBuf, sizeof(tsBuf));
+        if (tsBuf[0] != '\0') {
+            int tsX = boxX + boxW - 6 - (int)strlen(tsBuf) * 6;
+            gfx.setTextColor(0x9CD3, bgCol);
+            gfx.setCursor(tsX, boxY + 3);
+            gfx.print(tsBuf);
         }
 
         gfx.setTextColor(TFT_WHITE, bgCol);

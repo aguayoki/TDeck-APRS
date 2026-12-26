@@ -18,8 +18,9 @@ public:
     bool getLatestStationBySource(bool viaInternet, StationInfo& out);
 
     // Gestión de mensajería y conversaciones individuales
-    uint8_t enqueueOutgoing(const char* peer, const char* text);
-    bool recordIncoming(const char* peer, const char* text, uint8_t seqNum, const char* rxMsgId = nullptr);
+    uint8_t enqueueOutgoing(const char* peer, const char* text, uint32_t epochUtc = 0);
+    bool recordIncoming(const char* peer, const char* text, uint8_t seqNum,
+                        const char* rxMsgId = nullptr, uint32_t epochUtc = 0);
     bool markAcked(const char* peer, uint8_t seqNum);
     void markRejected(const char* peer, uint8_t seqNum);
     bool getNextDueRetry(AprsMessage& out, bool (*isRfPeerCb)(const char*) = nullptr);
