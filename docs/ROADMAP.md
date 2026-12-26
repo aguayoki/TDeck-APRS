@@ -3,7 +3,8 @@
 Hoja de ruta de desarrollo para **TDeck-APRS** en **LilyGO T-Deck Plus** (ESP32-S3, LoRa UHF 433 MHz, GPS, pantalla táctil, trackball, teclado QWERTY y MicroSD).
 
 * **Última pre-release publicada:** `v0.2.0-beta.2` *(anterior: `v0.2.0-beta.1`)*
-* **Siguiente hito:** `v0.2.0` *(estable, tras validación en terreno)* → `v0.3.0` *(Modo Activador Agnóstico)*
+* **En desarrollo (`main` / `0.2.0-dev`):** `v0.2.0-beta.3` *(cierre UX, i18n EN y saneamiento de `0.2.0`)* → `v0.2.0` *(estable)*
+* **Siguiente rama de desarrollo:** `0.3.0-dev` *(en rama dedicada para mantener limpio el testeo y cierre de `0.2.0`)*
 
 ---
 
@@ -38,35 +39,44 @@ Hoja de ruta de desarrollo para **TDeck-APRS** en **LilyGO T-Deck Plus** (ESP32-
 
 ## `v0.2.0-beta.2` *(Publicada — Filtro GNSS, Política TX y Fix Reloj QSO)*
 
-### Implementado en `v0.2.0-beta.2`
-
 * [x] **Filtro GNSS en `src/main.cpp`:** exige `location.isUpdated() && isValid()`, `S >= 4`, `0.0 < HDOP <= 5.0`, frescura (`<= 2000/3000 ms`), altitud `[-500, 50000] m`, confirmación en `3` épocas (`700–5000 ms`), guard anti-salto (`> 1,0 km` a `> 350 km/h`, o `> 300 m` en `<= 10 s`), re-anclaje tras `3` épocas consistentes, referencia anti-salto desde `lastGps*` (evita falsos rechazos en `MANUAL_FIXED`), guardado inmediato del primer fix en NVS y logs `FIX` / `FIX reancla` / `FIX omit` con cooldown.
 * [x] **Prioridad `EST. FIJA + AUTO_PRIO` (`resolveActivePosition()`):** prefiere `GPS_LIVE > MANUAL > GPS_LAST` (solo fija `MANUAL` sobre GPS en `MANUAL_FIXED`) y restaura coordenadas desde `lastGps*` al volver a `GPS_LIVE`.
 * [x] **Política contextual de baliza automática (`TransportManager.cpp` + `UIInput.cpp`):** `SOS` y `MANUAL_FIXED` emiten siempre; modos móviles exigen `GPS_LIVE`; `EST. FIJA` (`AUTO_PRIO` / `LAST_GPS`) hace polling GPS `60 s` antes de degradar; gracia inicial Wi-Fi de `25 s` en `AUTO_HYBRID`; etiquetas `[MAN]` / `[LGPS]` / `[NO-FIX]` solo sin `GPS_LIVE` y toasts manuales (`Baliza TX (MANUAL)` / `Baliza TX (ULT.GPS)`).
-* [x] **Reloj QSO en barra superior solo en `EST. FIJA` (`UIInput.cpp`):** restringe el toque sobre el reloj (`tx = 134..186, ty <= 23`) a `ActiveView::MAIN_TRACKER` con `OperatingMode::FIXED` y sin `DebugView`/modales activos, evitando congelar la hora accidentalmente en otras vistas o modos móviles *(mantiene tecla `Q`, cabecera `ty = 24..45` en portada y `clearQsoStartTime()` sin cambios)*.
+* [x] **Reloj QSO en barra superior solo en `EST. FIJA` (`UIInput.cpp`):** restringe el toque sobre el reloj (`tx = 134..186, ty <= 23`) a `ActiveView::MAIN_TRACKER` con `OperatingMode::FIXED` y sin `DebugView`/modales activos *(validado en terreno)*.
+
+---
+
+## `v0.2.0-beta.3` *(En desarrollo — `0.2.0-dev`: Cierre UX, i18n EN y Saneamiento antes de `v0.2.0` estable)*
+
+### Por implementar en `0.2.0-dev`
+
+* [ ] **Fecha y hora en globos del chat (`MessageStore.cpp` + `ViewMessaging.cpp` + `main.cpp`):** sincronizar `settimeofday()` UTC desde GPS (modo `SOLO RF`), añadir `uint32_t epochUtc` a `AprsMessage`, persistencia retrocompatible de `5` columnas en `/msgs/history.tsv` (`4` columnas previas → `0`) y render `"DD/MM HH:MM"` alineado a la derecha en la cabecera del globo.
+* [ ] **Cápsula GPS (`● 12 A/M/L`) y atajo `G` (`UIManager.cpp` + `UIInput.cpp`):** minicápsula de `34×16 px` que conserva punto de fix y número de satélites junto a la letra de modo (`A` = `AUTO_PRIO`, `M` = `MANUAL_FIXED`, `L` = `LAST_GPS`); tecla **`G`** para alternar `AUTO_PRIO ↔ MANUAL_FIXED` con guardado en NVS/SD *(en `SOS` prioriza siempre `GPS_LIVE` si está disponible)*.
+* [ ] **Ambigüedad de posición GPS/APRS (privacidad):** selector en Configuración (`Exacta` / `~1,8 km` / `~18 km`) aplicando espacios estándar APRS en latitud/longitud al emitir balizas.
+* [ ] **Plantilla `APSPOT` en modo producción:** quitar **`APTEST`** de `! POTA REF 146.520 FM APTEST` → **`! POTA REF 146.520 FM`** para evitar pérdida de spots reales en `dev.pota.app`.
+* [ ] **Pulido UX final de `0.2.0`:** auto-retorno opcional desde menús estáticos tras `30 s`, comentarios rápidos y refinamiento visual del indicador TX/ACK en la cápsula de transporte.
+* [ ] **Localización al inglés (firmware + Estudio Web):** traducir textos, menús, avisos y etiquetas del firmware y de `tools/sd_preparer.html` al inglés como cierre de `v0.2.0`.
+* [ ] **Saneamiento de datos de ejemplo:** reemplazar coordenadas, indicativos y otros valores personales por defecto en `include/defaults.h` y `tools/sd_preparer.html` por ejemplos genéricos neutros.
 
 ### Validación pendiente antes de `v0.2.0` estable
 
-* [x] **Arranque bajo techo en `EST. FIJA + AUTO_PRIO`** *(build `0.2.0-dev.20261226.g21fb7b5.d0025`)*: `polling GPS (60s)` → `WiFi OK` / `IS OK` sin quemar RF en `[12]` → `fallback pos` en `[62]` → `TX OK ... [MAN] USB` por APRS-IS.
+* [x] **Arranque bajo techo en `EST. FIJA + AUTO_PRIO`** *(build `0.2.0-dev.20261226.g21fb7b5.d0025`)*: `polling GPS (60s)` → `WiFi OK` / `IS OK` → `fallback pos` en `[62]` → `TX OK ... [MAN] USB` por APRS-IS.
+* [x] **Reloj QSO, `APSPOT` y UX de chat** *(validados inicialmente por `CA3EAP` y `CA3AHT`)*.
 * [ ] **Prueba exterior del filtro GNSS:** primer fix `GPS_LIVE` (`S >= 4`, `HDOP <= 5.0`), rechazo `FIX omit` ante `S:3` o salto cinemático, y espera silenciosa en `CAMINAR` sin fix.
 * [ ] **Muestra real Mic-E RX** en terreno (handy/tracker comercial por RF o APRS-IS) y **guard de vuelo** (`> 200 km/h` o `> 9000 m`).
 * [ ] **Prueba de descarga real** sobre los umbrales de batería (`3450 mV` / `3300 mV`).
 * [ ] **Prueba manual de sanitización** en `SET_CALLSIGN` y `syncWithSd()` con espacios en `/config/tdeck.json`.
-* [ ] **Prueba end-to-end de `APSPOT` con spot real propio** *(verificado `APTEST` a `dev.pota.app` y confirmación de `CA3AHT-7` en `beta.1`)*.
-* [ ] **Evaluación UX del input dinámico (`size 2` ↔ `size 1` en `25 ↔ 26` car.):** validar comodidad en mano y descartar que el salto visual sin histéresis distraiga al editar *(posible regresión futura a `size 1` fijo)*.
-* [ ] **Reloj QSO en barra superior:** verificar que tocar el reloj congele la hora en portada de `EST. FIJA` y se ignore en `CAMINAR`/`BICICLETA`/`CONDUCIR`, `Mapa`, `Lista`, `Mensajes` y `Debug Log`.
+* [ ] **Evaluación UX del input dinámico (`size 2` ↔ `size 1`) con más testers:** confirmar si el salto visual sin histéresis en `25 ↔ 26` car. resulta cómodo en terreno *(posible regresión futura a `size 1` fijo)*.
 
 ---
 
-## `v0.3.0` *(Modo Activador Agnóstico + Mini-Log QSO + Mejoras de UX)*
+## `v0.3.0` *(En rama dedicada `0.3.0-dev`: Modo Activador Agnóstico + Mini-Log QSO)*
 
 * [ ] **Modo Activador agnóstico (`ActiveView::ACTIVATOR`):** vista dedicada para terreno compatible con `SOTA`, `POTA`, `WWFF`, `SIOTA`, **`VENTURAK`** y salidas libres sin depender de catálogos externos ni alterar `OperatingMode`.
 * [ ] **Perfil temporal en RAM:** programa/etiqueta, referencia o nombre de cumbre opcional, frecuencia primaria/secundaria, modo (`FM`, `SSB`, `CW`, `AM`, `DATA`, `FT8`, `FRS`/`PMR`), símbolo APRS temporal y **bloqueo de `CALL-SSID`** (evita que `autoSsidByMode` cambie el SSID registrado en `VENTURAK` u otros sistemas al pasar a `EST. FIJA`).
 * [ ] **Constructor de baliza (`CHECK-IN` / `QRT`):** arma `customComment` compacto (`<= 50 car.`) con programa, referencia/cumbre, frecuencia y modo, con disparo manual inmediato con `GPS_LIVE` (crítico para verificación automática por APRS-IS en `VENTURAK` vía `aprs.fi`/`aprs.to`, ya que `EST. FIJA` baliza cada `600 s`).
 * [ ] **Mini-Log QSO en MicroSD (`/logs/`):** captura rápida con teclado QWERTY (`indicativo/alias`, `RST`, `QRG`/modo, hora `UTC` automática y nota) exportada en **`.adi` (ADIF)** y **`.csv`** legible (respaldo directo para confirmaciones manuales, p. ej. ventana de `7 días` en `VENTURAK`).
-* [ ] **Formulario guiado `APSPOT`** *(sobre el bot/preset ya añadido en `v0.2.0-beta.1`)*: armado de spots `! <Actividad> <Ref> <Freq MHz> <Modo> [Comentario]` (`WWFF`, `SOTA`, `POTA`, `SIOTA`; opción `APTEST`), historial reciente de referencias y consultas `spots <actividad> [modo] [n]` (`POTA`, `SOTA`, `WWFF`).
-* [ ] **Atajo GPS / posición fija en barra superior:** toque sobre el bloque GPS (`tx = 187..217, ty <= 23`, entre el reloj y la cápsula de transporte) para alternar **`AUTO_PRIO` ↔ `MANUAL_FIXED`** con indicador integrado junto al punto/satélites (diferenciando modo fijo sin solapar reloj ni cápsula; validar si `manualLat/Lon` está configurada) y guardado en NVS/SD.
-* [ ] **Refinamiento visual** del indicador TX/ACK en la cápsula de transporte y comentarios/estados rápidos seleccionables (con auto-retorno opcional desde menús estáticos tras `30 s`).
+* [ ] **Formulario guiado `APSPOT`** *(sobre el bot/preset ya añadido en `v0.2.0-beta.1`)*: armado de spots `! <Actividad> <Ref> <Freq MHz> <Modo> [Comentario]` (`WWFF`, `SOTA`, `POTA`, `SIOTA`), historial reciente de referencias y consultas `spots <actividad> [modo] [n]` (`POTA`, `SOTA`, `WWFF`).
 
 ### Portal Web y Estudio Web *(en paralelo al firmware)*
 

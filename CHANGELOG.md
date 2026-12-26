@@ -5,13 +5,21 @@ La hoja de ruta y próximos hitos están en [`docs/ROADMAP.md`](docs/ROADMAP.md)
 
 ## [Unreleased]
 
+### En desarrollo para `v0.2.0-beta.3` (`0.2.0-dev`)
+- **Mensajería / Timestamps en globos:** sincronización offline `settimeofday()` desde GPS en `src/main.cpp` (para modo `SOLO RF` sin NTP), campo `uint32_t epochUtc` en `AprsMessage`, persistencia retrocompatible de `5` columnas en `/msgs/history.tsv` (`row[128]`, `lineBuf[160]`, leyendo filas previas de `4` columnas como `0`) y fecha/hora local `"DD/MM HH:MM"` alineada a la derecha en la cabecera de cada globo (`ViewMessaging.cpp`).
+- **GPS / Barra superior y atajo `G`:** minicápsula GPS compacta de `34×16 px` (`● 12 A/M/L`) conservando el punto de fix y el número de satélites junto al modo (`AUTO_PRIO` / `MANUAL_FIXED` / `LAST_GPS`), y tecla **`G`** para alternar **`AUTO_PRIO ↔ MANUAL_FIXED`** con guardado en NVS/SD *(priorizando `GPS_LIVE` en `SOS`)*.
+- **Privacidad / Ambigüedad de posición APRS:** selector configurable (`Exacta` / `~1,8 km` / `~18 km`) que aplica espacios de ambigüedad estándar APRS en latitud/longitud al transmitir balizas.
+- **Mensajería / `APSPOT` producción:** eliminación de **`APTEST`** de la plantilla rápida **`APSPOT`** (`! POTA REF 146.520 FM`) para evitar enviar spots reales por error a `dev.pota.app`.
+- **UX / Menús:** auto-retorno opcional tras `30 s` desde menús estáticos, comentarios rápidos y refinamiento visual del indicador TX/ACK en la cápsula de transporte.
+- **i18n / Localización (cierre `v0.2.0`):** localización al inglés del firmware y del **Estudio Web** (`tools/sd_preparer.html`).
+- **Privacidad / Saneamiento de ejemplos (cierre `v0.2.0`):** reemplazo de coordenadas, indicativos y otros datos de ejemplo personales en `include/defaults.h` y `tools/sd_preparer.html` por valores genéricos neutros.
+
 ### Pendiente de validación en terreno antes de `v0.2.0` estable
 - **GPS:** prueba exterior del filtro GNSS (primer fix `GPS_LIVE` con `S >= 4`, `HDOP <= 5.0`, rechazo `FIX omit` ante `S:3` o salto cinemático, y espera silenciosa en `CAMINAR` sin fix).
 - **Radio:** muestra real de **Mic-E** en RX (`'`, `` ` ``, `0x1C`, `0x1D`) y **guard de vuelo** (`> 200 km/h` o `> 9000 m`).
 - **Energía:** prueba de descarga real sobre los umbrales `3450 mV` (Wi-Fi OFF) y `3300 mV` (*deep sleep*).
 - **Config:** verificación manual de sanitización en `SET_CALLSIGN` y `syncWithSd()` con espacios en `/config/tdeck.json`.
-- **Mensajería / UX:** pruebas de usabilidad del cambio dinámico de tipografía **`size 2` (`<= 25`) ↔ `size 1` (`> 25`)** en el input del chat *(posible regresión futura si el salto visual distrae al editar cerca del carácter `25`; alternativa: `size 1` fijo)*, y prueba end-to-end de **`APSPOT`** con spot real propio vía APRS-IS o iGate con TX habilitado.
-- **UI:** verificar que tocar el reloj superior congele la hora en portada de `EST. FIJA` y se ignore en otras vistas o modos móviles.
+- **Mensajería / UX:** pruebas de usabilidad con más usuarios del cambio dinámico **`size 2` (`<= 25`) ↔ `size 1` (`> 25`)** en el input del chat *(posible regresión futura si el salto visual distrae al editar cerca del carácter `25`; alternativa: `size 1` fijo)*.
 
 ---
 
