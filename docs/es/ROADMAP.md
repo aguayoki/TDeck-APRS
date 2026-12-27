@@ -5,7 +5,7 @@
 Hoja de ruta macro de **TDeck-APRS** (**LilyGO T-Deck Plus**, ESP32-S3, LoRa UHF `70 cm`, GPS, táctil, trackball, teclado QWERTY y MicroSD).
 El seguimiento diario vive en [**GitHub Issues y Milestones**](https://github.com/aguayoki/TDeck-APRS/milestones); el detalle por versión en [`CHANGELOG.md`](../../CHANGELOG.md).
 
-* **Última pre-release publicada:** `v0.2.0-beta.3`
+* **Última pre-release publicada:** `v0.2.0-beta.4`
 * **Rama `main` (`0.2.0-dev`):** **`v0.2.0-beta.4`** (`i18n` EN por defecto + balizas configurables/fixes + editor responsivo en Configuración + UX sin SD + presets `?` + Estudio Web de 4 vistas + docs bilingües) → **QA navegador y capturas** → **`v0.2.0` estable**
 * **Rama `0.3.0-dev` *(tras congelar `v0.2.0`)*:** Modo Activador Agnóstico + actualizador SD + Portal Web
 

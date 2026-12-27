@@ -5,7 +5,7 @@
 Macro roadmap for **TDeck-APRS** (**LilyGO T-Deck Plus**, ESP32-S3, `70 cm` LoRa UHF, GPS, touchscreen, trackball, QWERTY keyboard, MicroSD).
 Daily tracking lives in [**GitHub Issues & Milestones**](https://github.com/aguayoki/TDeck-APRS/milestones); version history is in [`CHANGELOG.md`](../../CHANGELOG.md).
 
-* **Latest published pre-release:** `v0.2.0-beta.3`
+* **Latest published pre-release:** `v0.2.0-beta.4`
 * **Branch `main` (`0.2.0-dev`):** **`v0.2.0-beta.4`** (`i18n` EN default + beacon config/fixes + responsive Settings editor + No-SD UX + `?` bot presets + 4-view Web Studio + bilingual docs) → **browser QA & screenshots** → **`v0.2.0` stable**
 * **Branch `0.3.0-dev` *(after freezing `v0.2.0`)*:** Agnostic Activator Mode + SD Updater + Web Portal
 

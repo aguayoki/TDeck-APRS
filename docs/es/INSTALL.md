@@ -51,7 +51,7 @@ Usa **`1. Asistente`** *(5 pasos integrados: Bienvenida → Firmware → Tarjeta
 ```bash
 git clone https://github.com/aguayoki/TDeck-APRS.git
 cd TDeck-APRS
-git checkout v0.2.0-beta.3   # o 'main' para desarrollo activo (0.2.0-dev.*)
+git checkout v0.2.0-beta.4   # o 'main' para desarrollo activo (0.2.0-dev.*)
 pio run
 pio run --target upload && pio device monitor -b 115200
 ```

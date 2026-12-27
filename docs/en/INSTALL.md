@@ -51,7 +51,7 @@ Choose either the guided **`1. Setup Wizard`** *(5 inline steps: Welcome → Fir
 ```bash
 git clone https://github.com/aguayoki/TDeck-APRS.git
 cd TDeck-APRS
-git checkout v0.2.0-beta.3   # or 'main' for active development (0.2.0-dev.*)
+git checkout v0.2.0-beta.4   # or 'main' for active development (0.2.0-dev.*)
 pio run
 pio run --target upload && pio device monitor -b 115200
 ```

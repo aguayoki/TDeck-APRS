@@ -4,7 +4,7 @@
 
 Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 LoRa UHF `70 cm` / `433 MHz`, GPS, pantalla táctil, trackball y teclado QWERTY), acompañado de un **Estudio Web de 4 vistas** para asistente inicial, configuración, mapas offline (`/maps/layers.json`) y flasheo por USB-C.
 
-* **Última pre-release publicada:** `v0.2.0-beta.3` *(anteriores: `v0.2.0-beta.2`, `v0.2.0-beta.1`, `v0.1.0-beta.6`)*
+* **Última pre-release publicada:** `v0.2.0-beta.4` *(anteriores: `v0.2.0-beta.3`, `v0.2.0-beta.2`, `v0.2.0-beta.1`, `v0.1.0-beta.6`)*
 * **Rama `main` (`0.2.0-dev`):** preparando **`v0.2.0-beta.4`** *(`i18n` EN/ES con **`EN` por defecto**, campos de baliza configurables con presupuesto dinámico, editor de texto responsivo en Configuración con cursor en trackball/táctil, UX limpia sin SD, presets `?` para `CA2RXU-15`/`CA3EAP-12`, correcciones del log `CA3AHT-7`, Estudio Web rediseñado de 4 vistas y docs bilingües; `v0.3.0` irá en rama separada)*
 * **Estudio Web (Asistente + Config + Mapas SD + USB Flash):** <https://aguayoki.github.io/TDeck-APRS/>
 * **Releases y Binarios:** <https://github.com/aguayoki/TDeck-APRS/releases>
@@ -46,7 +46,7 @@ git clone https://github.com/aguayoki/TDeck-APRS.git
 cd TDeck-APRS
 
 # Opción A: última pre-release publicada
-git checkout v0.2.0-beta.3
+git checkout v0.2.0-beta.4
 
 # Opción B: desarrollo en main (0.2.0-dev.*)
 # git checkout main
