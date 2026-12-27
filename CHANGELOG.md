@@ -1,114 +1,99 @@
 # Changelog
 
-Todos los cambios relevantes de **TDeck-APRS** se documentan en este archivo.
-La hoja de ruta y próximos hitos están en [`docs/ROADMAP.md`](docs/ROADMAP.md).
+All notable changes to **TDeck-APRS** are documented in this file.
+See [`docs/en/ROADMAP.md`](docs/en/ROADMAP.md) ([ES](docs/es/ROADMAP.md)) for macro milestones.
 
 ## [Unreleased]
 
-### Pendiente antes de `v0.2.0` estable (`0.2.0-dev`)
-- **Localización completa `i18n` (ES/EN):** tablas de texto en firmware (`uiLang` ya persistido en NVS/`tdeck.json`), cadenas restantes de `tools/sd_preparer.html` (alertas, logs, inventario y flash) y traducción de `README.md`/`docs/`.
-- **Validaciones en terreno (Issues Milestone `v0.2.0`):** prueba física de barra superior/`G`/timestamps/ambigüedad/`beta.3`, fix GNSS exterior (`S >= 4`, `HDOP <= 5.0`), muestra real **Mic-E RX**, **guard de vuelo**, descarga real de batería (`3450 / 3300 mV`), sanitización manual `ConfigManager`, spot real `APSPOT` (sin `APTEST`) y evaluación UX `size 2 ↔ size 1` con más usuarios.
+### Pending before `v0.2.0` stable
+- **Web Studio browser QA (`tools/sd_preparer.html`):** run `node --check` (if available) and verify all 4 views live in Chrome/Brave/Edge with DevTools console open (Web Serial flash, SD read/write, `Download tdeck.json`, and `3eap_tdeck_*` migration).
+- **Screenshots & visual diagrams (`docs/images/`):** capture `320×240` English screens via key `P` and add an annotated top-bar diagram.
+- **Field validation (Issues `#2`–`#7`, `#9` + `beta.4` issue):** confirm `beta.3` + `beta.4` on hardware (incl. EN/ES live switching, responsive Settings text editor, `?` bot presets, No-SD flows), real **Mic-E RX**, **flight guard**, battery discharge (`3450 / 3300 mV`), and `size 2 ↔ size 1` input UX with additional testers.
+
+---
+
+## [0.2.0-beta.4] - 2026-12-27
+
+#### Added
+- **Full firmware `i18n` with English default (`include/defaults.h`, `src/ui/Strings.h`, `src/ui/UIManager.h/.cpp`, `src/ui/UIInput.cpp`, `src/ui/View*.cpp`, `src/main.cpp`):**
+  - Changed factory default `DEFAULT_UI_LANG` to **`1` (`EN`)** for new devices without prior NVS/SD (existing devices preserve their saved `ui_lang`).
+  - Added pure 7-bit ASCII flash-resident string tables (`kStrEn` / `kStrEs` in `src/ui/Strings.h`, **`17999 B`**, `0 B` dynamic RAM) covering boot splash, modes, filters, bottom buttons (`<= 8` chars), modals, all `7` views, and all **`49`** settings rows with plain user-facing terminology (`bootAllocRam`, `RF Text Every` / `Texto RF cada`, `Always (1)` / `Todas (1)`, `Beacon: Course/Spd`, `Beacon: Bat / USB`, `GPS Speed` / `Velocidad GPS`, `Sync SD Card` / `Sincronizar SD`, localized `LoRa SLEEP` / `LoRa REPOSO`).
+  - Added **`Language / Idioma` (`SET_UI_LANG`)** at row `0` in Settings for live EN/ES switching (`DebugLog` stays single-language for consistent issue reports).
+- **Configurable beacon fields, RF comment cadence & dynamic comment budget (`include/defaults.h`, `include/types.h`, `include/core/ConfigManager.h/.cpp`, `src/radio/TransportManager.cpp`, `src/ui/ViewSettings.cpp`, `src/ui/UIInput.cpp`):**
+  - Persisted `beaconFieldsMask` (`bcn_msk`, default `0x0F`) with `4` toggles: **`BCN_FLD_COURSE_SPEED` (`0x01`, `ccc/sss`, `7 B`)**, **`BCN_FLD_ALTITUDE` (`0x02`, `/A=`, `9 B`)**, **`BCN_FLD_POS_TAG` (`0x04`, `[MAN]/[LGPS]/[NO-FIX]`, max `9 B`)**, and **`BCN_FLD_BATTERY` (`0x08`, `V/%` or `USB`, `6–10 B`)**. **`SOS` always overrides to `0x0F`.**
+  - Persisted `beaconCommentEveryN` (`bcn_evn`, `1..3`, default `3`) so operators can choose full comment text on every RF beacon (`1`, shown as `Always (1)` / `Todas (1)`), every 2nd (`2`), or every 3rd (`3`).
+  - Expanded `SystemState::aprsComment[44]` → **`[68]`** and added `ConfigManager::getMaxCommentLen(mask)` keeping `infoFull <= 94 B`: **`42`** (all ON) / **`48`** (no bat) / **`57`** (no bat, no tag) / **`64`** (alt only) / **`67`** (comment only), enforced in both `UIInput.cpp` and `ViewSettings.cpp` (with trim toast).
+- **Responsive text editor with trackball/touch cursor in Settings (`src/ui/Strings.h`, `src/ui/UIManager.h`, `src/ui/ViewSettings.cpp`, `src/ui/UIInput.cpp`):**
+  - Unified edit limits in `getEditableTextMaxLen(int)` across `SET_COMMENT` and all editable text settings (`9 / 6 / getMaxCommentLen(mask) / 46 / 7 / 11 / 32`).
+  - Upgraded the `312×48 px` edit box to reuse `computeComposeSpans()`: **`size 2`** (`<= 25` chars) switching smoothly to **`size 1`** (`26..50` centered 1 line, `51..67` 2-line word-wrap) with a vertical `TFT_CYAN` cursor.
+  - Added right-aligned counter pill reusing `msgCntFmt` (yellow warning when `<= 10` left only for `maxLen >= 20`, double red border at `0`, and `%u/%u (+%u)` over-limit indicator if shrinking `beaconFieldsMask` puts saved text over `dynMax`), resting row `%.18s..` ellipsis when `> 20` chars, and `setEditLimitFmt` toast (`1.5 s` cooldown).
+  - Enabled cursor-position keyboard insert/backspace (`SET_CALLSIGN` uppercase preserved), **`75 ms` trackball L/R** cursor movement, **Up/Down line jump** (`moveSettingCursorVertical()`) on 2-line wrapped text, direct **touch-to-place cursor** (`ty = 170..203`), and `_settingEditCursor = 0` cleanup on commit/`ESC`/`Cancel`/`Back`/view change.
+- **Redesigned 4-view Web Studio (`tools/sd_preparer.html`, `170101 B`, EN default):**
+  - Replaced the single cramped layout + modal wizard with **`4` independent views**: **`1. Setup Wizard`** *(inline 5-step onboarding explaining no-SD vs. FAT32 in plain language)*, **`2. Configuration`** *(2-column layout with sticky nav, `7` sections, `?` hover/focus tooltips, and `Download tdeck.json`)*, **`3. SD Maps`** *(sole split-screen Leaflet view with `map.invalidateSize()` on entry)*, and **`4. USB Flash`** *(standalone Web Serial + `esptool-js@0.4.5` with MD5)*.
+  - Added collapsible bottom Activity Log drawer (auto-opens on flash/download/audit), neutral `0000.00N/00000.00E` beacon preview when base coords are unset, neutral `localStorage` keys (`tdeck_aprs_cfg`, `tdeck_aprs_layers`, `tdeck_aprs_lang` with fallback migration from `3eap_tdeck_*`), fixed `cfgTransport` option label mapping (`0, 3, 2, 1`), and full EN/ES UI translation including `alert()`/`confirm()`/`log()`/toasts without internal jargon.
+- **Bilingual documentation & issue templates:**
+  - Split docs into **`docs/en/`** (default) and **`docs/es/`** with `README.md` (EN) + `README.es.md`, `CONTRIBUTING.md` (EN) + `CONTRIBUTING.es.md`, and `.github/ISSUE_TEMPLATE/field-report-en.yml`.
+
+#### Changed
+- **`+ NEW` / `+ NUEVO` chat modal bot presets (`src/ui/UIManager.h/.cpp`, `src/ui/UIInput.cpp`, `src/ui/Strings.h`):**
+  - Moved **`CA2RXU-15`** (`kCa2rxuPresetIdx = 4`) and **`CA3EAP-12`** (`kCa3eapPresetIdx = 5`) out of `kQuickBots` (`6` → `4`: `SMSGTE`, `WXBOT`, `WHO-IS`, `ANSRVR`) into cyan preset rows styled like `APRSThursday` / `APSPOT`: **`* CA2RXU-15 (Bot: ? commands)`** / **`* CA3EAP-12 (Bot: ? commands)`**.
+  - Selecting either prefills **`?`** (`_composeCursor = 1`) and shows toast **`%s ? ready (Enter=TX)`** / **`%s ? listo (Enter=TX)`** with no auto-TX.
+  - Deduplicated trackball and touch selection into `UIManager::activateNewChatItem(int)`.
+- **Graceful No-SD UX (`src/ui/ViewMap.cpp`, `src/ui/ViewMessaging.cpp`, `src/ui/ViewDebug.cpp`, `src/ui/ViewSettings.cpp`, `src/maps/MapManager.cpp`, `src/main.cpp`):**
+  - Map skips tile cache and `mapNeedsFetch` without SD, displaying **`Map needs SD card (FAT32)`** / **`Mapa requiere SD (FAT32)`**.
+  - Messaging clarifies RAM-only history (`No SD: chats stay in RAM only.` / `Chat with %s (RAM only, no SD).`).
+  - Debug export button and Settings `Sync SD Card` row render dimmed as **`NO SD`** / **`SIN SD`** and **`[NO SD]`** / **`[SIN SD]`**; saving without SD shows **`Saved on device (no SD)`** / **`Guardado en equipo (sin SD)`** and footer `Pass:%u | Clock:%s | No SD (RAM)`.
+  - Boot SD check (`main.cpp`) and missing SD layers (`MapManager::loadLayersConfig(false)` → `"Capas: sin SD (def 3)"`) now log with `isError = false`.
+
+#### Fixed *(field-log findings from Alonso `CA3AHT` / `CA3AHT-7` and `CA3EAP-7`)*
+- **RX comment truncation (`include/types.h`, `src/ui/ViewMap.cpp`):** expanded `StationInfo::comment[48]` → **`[80]`** (`79` visible chars) and wrapped the map detail card to **2 lines** (`48 + 48`) so trailing voltage/`USB`/`[MAN]` is no longer clipped when another T-Deck prepends speed/altitude to a `38–42`-char comment. *(Reported via `CA3AHT-7` log by Alonso `CA3AHT`.)*
+- **Whitespace-only APRS messages (`src/ui/ViewMessaging.cpp`):** added `_composeText.trim()` before emptiness validation in `sendCurrentMessage()`, clearing empty drafts and blocking 4× `SF12` retries of blank messages (`:PEER     :     {66`). *(Observed in `CA3AHT-7` log by Alonso `CA3AHT`.)*
+- **Parked phantom speed & SmartBeaconing bursts (`src/main.cpp`, `src/radio/TransportManager.cpp`):** GNSS now requires **`2` consecutive epochs `>= 4 km/h`** (or `>= 18 m` real step) before reporting speed/heading; TX `ccc/sss` requires `speedKmh >= 5.5` and `>= 20 m` moved (or `>= 15 km/h`), and `WALK` fast interval / `turnTrigger` require `>= 30 m` displacement (`>= 6 km/h`, `>= 20 s` min gap). *(Observed in `CA3AHT-7` log: `33/207` parked RF beacons with `ccc/sss` up to `12 kt` and `29–90 s` bursts.)*
+- **Transient battery sag during RF TX (`src/main.cpp`):** widened `sampleBatteryMv()` to **`24 × 1000 µs` (~`24 ms`)** dropping the lowest `4` and highest `4` samples, skips EMA updates during and `1 s` after TX (`txAnimUntilMs`), softens EMA (`16/20 + 4/20`), and caps downward slew to **`40 mV / 3 s`**. *(Observed in `CA3AHT-7` log: `-80` to `-170 mV` dips after TX bursts.)*
+- **Manual beacon double-fire (`src/ui/UIInput.cpp`):** added **`2000 ms`** cooldown (`_lastManualBeaconMs`) across keyboard/menu/touch manual beacon triggers *(explaining the same-second pair seen in `CA3EAP-7` log)*.
+- **Wi-Fi slot 1-indexing in Settings (`src/ui/ViewSettings.cpp`):** fixed connected badge from `ON R%u` (`0..2`) to **`ON R%u` (`activeWifiSlot + 1`, `R1..R3`)**.
+- **Remaining branding sanitization & warning cleanup (`src/ui/ViewDebug.cpp`, `src/maps/MapManager.cpp`, `src/ui/ViewStations.cpp`):** updated export header to `# TDeck-APRS Debug Log`, updated HTTP `User-Agent` to `TDeck-APRS/2.0 (Amateur Radio APRS Tracker; github.com/aguayoki/TDeck-APRS)`, localized `loraSleepBadge`, and fixed narrowing cast on `millis() + 600000UL`.
 
 ---
 
 ## [0.2.0-beta.3] - 2026-12-26
-- **Mensajería — Fecha/hora en globos (`main.cpp`, `types.h`, `MessageStore.h/.cpp`, `ViewMessaging.cpp`):**
-  - Sincronización del reloj del sistema desde GPS con `settimeofday()` y conversión civil→UTC pura (`gpsCivilToUtcEpoch()`, independiente de `mktime()`/`TZ`), garantizando marcas de hora reales incluso offline en `SOLO RF`.
-  - Nuevo campo `uint32_t epochUtc` en `AprsMessage` y persistencia **TSV de 5 columnas retrocompatible** (`O|I\tpeer\tstatus\tepochUtc\ttext\n`, `row[128]`, `lineBuf[160]`); lectura segura de historiales *legacy* de 4 columnas (`epochUtc = 0`) sin mostrar fechas de 1970.
-  - Render `"DD/MM HH:MM"` en hora local (`utcOffsetHours`) alineado a la derecha en la cabecera de cada globo (`0x9CD3`, sin alterar el alto del globo; se omite si `epochUtc == 0`).
-- **UI — Barra superior optimizada (`UIManager.cpp`, `UIInput.cpp`):**
-  - **Minicápsula GPS (`Propuesta A`, ancho dinámico `25/31 px`, anclada en `x = 228`):** conserva punto de fix, número de satélites (tope visual `99`, sin hueco muerto con `0..9` sats) y letra de modo **`A`** (`AUTO_PRIO`), **`M`** (`MANUAL_FIXED`, ámbar/naranja) o **`L`** (`LAST_GPS`, azul/cian), con márgenes internos simétricos de `2 px` y **`17–23 px`** libres respecto al reloj central.
-  - **Cápsula de transporte compactada (`pw = 50 px`, `x = 233..282`):** reajuste de márgenes internos, barras Wi-Fi (`px + 33`) y flecha TX/ACK (`arrowCx = px + 38`); hit-box táctil alineado en `UIInput.cpp` (`tx = 231..284`).
-  - **Batería / USB (`bw = 30 px`, `x = 286..317`):** al conectar USB-C (donde el ADC lee el riel de carga `~4.7–4.9 V`, no la celda Li-Po), muestra **`USB`** en blanco sobre fondo petróleo **`0x02F3`** (contraste `6.88:1`, coherente con verde `0x03E0` y rojo en descarga) en lugar del engañoso `100%+`.
-- **Posición, privacidad y seguridad (`UIManager.h`, `UIInput.cpp`, `main.cpp`, `TransportManager.cpp`):**
-  - Atajo global **`G`** (`toggleGpsManualMode()`) para alternar **`AUTO_PRIO ↔ MANUAL_FIXED`** (exige coordenada manual fijada antes de cambiar).
-  - **Override `SOS`:** en emergencia activa prioriza siempre `GPS_LIVE` si hay fix válido aunque el equipo esté en `MANUAL_FIXED`, y fuerza coordenadas exactas (`posAmbiguity = 0`).
-  - **Ambigüedad de posición APRS 1.0.1 (`posAmbiguity` `0..3`):** `Exacta` / `~185 m` / `~1.8 km` / `~18.5 km`, omitiendo rumbo/velocidad si `> 0` y `/A=` si `>= 2`.
-- **Radio — Regiones ITU `70 cm` y frecuencia custom (`defaults.h`, `types.h`, `ConfigManager.cpp`, `TransportManager.cpp`, `ViewSettings.cpp`):**
-  - Nuevos campos persistidos en NVS y `/config/tdeck.json`: `loraRegionIdx` (`0=R1`, `1=R2`, `2=R3`, `3=CUSTOM`), `loraCustomFreqMhz` (`420.000–450.000 MHz`, aviso fuera de `430–440 MHz` y bloqueo de `868/915 MHz`) y `uiLang` (`0=ES`, `1=EN`, preparación i18n).
-  - Etiquetas neutras (`433.775 R1/R2/R3`, etc.) manteniendo los 4 niveles de potencia ham (`10/14/17/22 dBm`) disponibles en todas las regiones.
-- **UX — `APSPOT` y menús (`UIInput.cpp`, `UIManager.cpp`):**
-  - Retirado `APTEST` de ambos disparadores de la plantilla `APSPOT` (`"! POTA REF 146.520 FM"`, cursor tras `REF`) y del modal **Nuevo Chat** (`"* APSPOT (Spot POTA/SOTA/WWFF)"`), conservando **`CA2RXU-15`** como bot activo.
-  - Auto-retorno de **`30 s`** (`kMenuAutoReturnMs`) a portada desde `MENU_SCREEN` y `SETTINGS` en reposo (inhibido en `DebugView`, modales y edición activa).
-- **Sanitización Zero-Config y Estudio Web (`defaults.h`, `main.cpp`, `TransportManager.cpp`, `ViewSettings.cpp`, `UIManager.cpp`, `sd_preparer.html`):**
-  - Valores neutros por defecto (`0.0, 0.0`, Grid vacío, `UTC 0`, `PROJECT_NAME = "TDeck-APRS"`), omitiendo filtro `r/0/0` en APRS-IS y precarga de mapas en `0,0`.
-  - Sanitización de `[BOOT]`, keepalive `# TDeck-APRS keepalive` y `vers TDeck-APRS` (manteniendo intactos `APZEAP` y namespaces NVS/localStorage `3eap_*` por retrocompatibilidad).
-  - `tools/sd_preparer.html` actualizado a `v0.2.0-dev` con mapa inicial `[20, 0]` zoom `2`, sin ciudades ni coordenadas personales, husos `UTC -12..+14`, selectores de Región ITU `70 cm`, Freq Custom `420–450 MHz`, Ambigüedad APRS, aviso de licencia ham, pie `GPL-3.0-or-later` e interruptor parcial **`ES | EN`** (`cfgUiLang`).
-- **Documentación y gobernanza:**
-  - Particionado de `README.md` (`295 → ~90` líneas) hacia `docs/` (`INSTALL`, `TRANSPORTS`, `MAPS`, `CONTROLS`, `ARCHITECTURE`, `ROADMAP`), creación de `CONTRIBUTING.md`, `THIRD_PARTY_NOTICES.md`, licencia **`GPL-3.0-or-later`** y plantilla `.github/ISSUE_TEMPLATE/field-report.yml`.
-  - Actualizado el indicativo nominal de Ricardo Guzmán (`CA2RXU` → **`CE2RXU`**) en créditos y avisos (commit `0720296`); el bot permanece como `CA2RXU-15`.
+
+### Added
+- **Messaging timestamps (`main.cpp`, `types.h`, `MessageStore.h/.cpp`, `ViewMessaging.cpp`):** pure UTC civil-to-epoch conversion (`gpsCivilToUtcEpoch()` + `settimeofday()`) for offline `RF ONLY` timestamps, `epochUtc` field, backwards-compatible **5-column TSV** (`O|I\tpeer\tstatus\tepochUtc\ttext\n`; reads legacy 4-col rows with `epochUtc = 0`), and right-aligned `"DD/MM HH:MM"` local headers on bubbles (`0x9CD3`).
+- **Redesigned top bar (`UIManager.cpp`, `UIInput.cpp`):** dynamic GPS mini-capsule (**Proposal A**: `25/31 px`, right-anchored at `x = 228`, fix dot + sats `0..99` + **`A`/`M`/`L`**, `17–23 px` clear of clock), compact transport capsule (`pw = 50`, `x = 233..282`, touch hitbox `tx = 231..284`), and battery `bw = 30` (`x = 286..317`) showing **`USB`** in white on petroleum **`0x02F3`** (`6.88:1` contrast) while on USB-C.
+- **Position, privacy & safety:** global shortcut **`G`** (`AUTO_PRIO ↔ MANUAL_FIXED`), **`SOS` override** forcing `GPS_LIVE` + exact coordinates (`posAmbiguity = 0`), and APRS position ambiguity (`0..3`: Exact / `~185 m` / `~1.8 km` / `~18.5 km`, suppressing `ccc/sss` when `> 0` and `/A=` when `>= 2`).
+- **ITU `70 cm` regions & custom frequency:** persisted `loraRegionIdx` (`0=R1`, `1=R2`, `2=R3`, `3=CUSTOM`), `loraCustomFreqMhz` (`420.000–450.000 MHz`, warning outside `430–440 MHz`, blocking `868/915 MHz`), and `uiLang` preparation; all 4 ham TX power levels (`10/14/17/22 dBm`) unlocked in all regions.
+- **UX & governance:** removed `APTEST` from both `APSPOT` triggers (`"! POTA REF 146.520 FM"`, preserving `CA2RXU-15`), added `30 s` idle auto-return from `Menu`/`Settings` (`kMenuAutoReturnMs`), sanitized `defaults.h`, `[BOOT]`, APRS-IS keepalive/`vers`, and `MAPS.md` examples (`JJ00aa`), added `GPL-3.0-or-later` `LICENSE`, `THIRD_PARTY_NOTICES.md`, `CONTRIBUTING.md`, `field-report.yml`, partitioned `docs/`, and corrected Ricardo Guzmán's personal callsign to **`CE2RXU`** (`CA2RXU-15` bot retained).
 
 ---
 
 ## [0.2.0-beta.2] - 2026-12-26
 
 ### Added
-- **GPS / `main.cpp`:** filtro GNSS de calidad (`location.isUpdated() && isValid()`, `S >= 4`, `0.0 < HDOP <= 5.0`, frescura `<= 2000/3000 ms`, altitud `[-500, 50000] m`), confirmación en `3` épocas (`700–5000 ms`), guard anti-salto cinemático (`> 1,0 km` a `> 350 km/h` o `> 300 m` en `<= 10 s`) con re-anclaje en `3` épocas desde `lastGps*`, guardado inmediato del primer fix en NVS y logs `FIX` / `FIX reancla` / `FIX omit` con cooldown.
-- **Radio / `TransportManager.cpp` + `UIInput.cpp`:** política contextual de baliza automática (`SOS` y `MANUAL_FIXED` emiten siempre; modos móviles exigen `GPS_LIVE`; `EST. FIJA` hace polling GPS `60 s` antes de degradar), gracia inicial Wi-Fi de `25 s` en `AUTO_HYBRID`, etiquetas `[MAN]` / `[LGPS]` / `[NO-FIX]` solo sin `GPS_LIVE` y toasts manuales (`Baliza TX (MANUAL)` / `Baliza TX (ULT.GPS)`).
+- **GNSS quality filter (`main.cpp`):** requires `location.isUpdated() && isValid()`, `S >= 4`, `0.0 < HDOP <= 5.0`, freshness `<= 2000/3000 ms`, altitude `[-500, 50000] m`, `3`-epoch confirmation (`700–5000 ms`), kinematic anti-jump guard (`> 1.0 km` at `> 350 km/h` or `> 300 m` in `<= 10 s`) with `3`-epoch re-anchor from `lastGps*`, immediate NVS save on first fix, and rate-limited `FIX` / `FIX reancla` / `FIX omit` logs.
+- **Contextual auto-beacon policy (`TransportManager.cpp`, `UIInput.cpp`):** `SOS` and `MANUAL_FIXED` always transmit; mobile modes require `GPS_LIVE`; `FIXED` polls GPS `60 s` before falling back; `25 s` initial Wi-Fi grace in `AUTO_HYBRID`; `[MAN]`/`[LGPS]`/`[NO-FIX]` tags only when not `GPS_LIVE`; explicit manual TX toasts.
 
 ### Changed
-- **Posición / `main.cpp`:** `EST. FIJA + AUTO_PRIO` prioriza `GPS_LIVE > MANUAL > GPS_LAST` (solo fija `MANUAL` sobre GPS en `MANUAL_FIXED`) y restaura coordenadas desde `lastGps*` al regresar a `GPS_LIVE`.
+- `FIXED + AUTO_PRIO` prioritizes `GPS_LIVE > MANUAL > GPS_LAST` and restores `lastGps*` when returning to live fix.
 
 ### Fixed
-- **UI / `UIInput.cpp`:** toque sobre el reloj de la barra superior (`tx = 134..186, ty <= 23`) restringido a `ActiveView::MAIN_TRACKER` en modo `EST. FIJA` sin `DebugView`/modales activos para evitar congelar la hora de QSO por error *(mantiene tecla `Q`, cabecera `ty = 24..45` y `clearQsoStartTime()` intactos)*.
+- Top-bar clock touch (`tx = 134..186, ty <= 23`) restricted to `MAIN_TRACKER` in `FIXED` mode with no `DebugView` or modal open.
 
 ---
 
 ## [0.2.0-beta.1] - 2026-12-25
 
-Consolida las pasadas de núcleo RF/energía y compatibilidad RX/UX de mensajería previstas para `v0.2.0`.
-
-### Added
-- **Radio — CAD (`Listen-Before-Talk`):** verificación de canal ocupado en `SX1262` antes de transmitir en LoRa `SF12` (`4` intentos × `700–1200 ms`, *bypass* automático en SOS).
-- **Radio — Rumbo y velocidad (`ccc/sss`):** inclusión en balizas TX con GPS en vivo y movimiento (`>= 4 km/h`, fuera de `EST. FIJA`).
-- **Radio — Guard de vuelo:** omite `WIDE1-1`/`WIDE2-1` en RF si `velocidad > 200 km/h` o `altitud > 9000 m` *(pendiente validación en vuelo)*.
-- **Radio — Decodificación Mic-E en RX:** soporte para tramas `'`, `` ` ``, `0x1C` y `0x1D` (directas o desenvueltas de `}`), con rumbo/velocidad, altitud Base-91 `XXX}`, etiqueta `[EMERG]` y estados cortos si no hay comentario *(pendiente muestra real en terreno)*.
-- **Energía:** protección por batería Li-Po 1S baja en dos umbrales (`3450 mV` apaga Wi-Fi y `3300 mV` entra en *deep sleep*; *pendiente prueba de descarga*).
-- **Mensajería — Presets rápidos:** **`APRSThursday`** (`CQ HOTG de <activeCallsign> 73!` → `ANSRVR`) y **`APSPOT`** (`POTA` → `APSPOT`, cursor en índice `10` tras `REF`), junto al alta de `APSPOT` / `APSPOT-` en `isKnownMessagingBot()` y `normalizeConversationPeer()`. Modal **Nuevo Chat** ampliado a `9` filas (`y = 44 + i * 17`).
-- **Mensajería — Cursor editable, *word-wrap* y borradores por chat:**
-  - Cursor vertical (`|` cian en el input, amarillo en cabeceras de destinatario) navegable con **trackball izquierda/derecha** (`75 ms`) y **toque directo** (`ty = 170..203`).
-  - **Borradores por chat en RAM (`8` slots LRU, `88 B/slot` = `704 B`):** preservan texto y cursor al cambiar de conversación (normalizando prefijos de bots), muestran `Borr:` en bandeja y se limpian al enviar o borrar.
-  - **Salto de línea por palabras (*word-wrap*):** globos (`46` car./línea, máx. `3`) e input (`computeComposeSpans()`, `50` car./línea).
-  - **Contador visual y bloqueo de límite (`65 car.`):** cápsula en cabecera y aviso `"Limite: 65 car. (Enter=TX)"` con enfriamiento de `1500 ms`.
-  - **Tipografía dinámica en el input del chat:** `size 2` hasta `25` car. y `size 1` de `26` a `65` car. *(⚠️ **Nota UX:** transición sin histéresis; evaluar con más usuarios)*.
-- **Build / CI:** automatización de `-DENABLE_AUTO_DEBUG_LOG=0|1` en `scripts/set_version.py` (`ON` en `-dev`/`-beta`, `OFF` en estables/RC) y validación `defaults.h == tag` en `.github/workflows/release.yml`.
-
-### Changed
-- **Radio — Balizas TX:** cambio de DTI **`!`** → **`=`**; comentario completo cada `3` balizas en RF y telemetría compacta (`V/%` o `USB`).
-- **Logs:** compresión del spam `WiFi try`, silencio de DTIs no posicionales (`>`, `<`, `T`, `?`, `#`, `*`), cooldown anti-ráfaga (`30 s` / `15 s` en SOS) y buffers ampliados en `DebugLog` (`140–180 B`).
-
-### Fixed
-- **Radio — Anti-eco `TCPIP`:** evita contaminar `s_rfHeard` y omite `ACK` RF redundante cuando el duplicado llega con sesión APRS-IS activa.
-- **Radio — Carrera Core 0/1:** re-verificación de `loraRxFlag` dentro de `_spiMutex` en `loopRadio()`.
-- **Radio / Mensajería — Caracteres latinos:** plegado `foldLatinToAscii()` de UTF-8, ISO-8859-1 y Windows-1252 a ASCII 7 bits.
-- **Mensajería — Fuga a atajos en el límite:** `return` incondicional en `ActiveView::MESSAGING`.
-- **MessageStore:** guard `gotSnap` en `rewriteHistoryToSd()` y coincidencia simétrica de `WHO-IS-`.
-- **ConfigManager:** `sanitizeCallsign()`/`trimInPlace()`, filtro `[A-Za-z0-9-]` en `SET_CALLSIGN`, validación de rangos y `sizeof(buf)` en `syncWithSd()`.
-- **UI:** normalización de `headingToCardinal()` con `std::isfinite()` y doble `fmodf()`.
+- **Radio & power:** `SX1262` `SF12` CAD (`4` attempts × `700–1200 ms`, bypassed in SOS), `ccc/sss` motion vector, airborne guard (drops `WIDE1-1`/`WIDE2-1` when `> 200 km/h` or `> 9000 m`), **Mic-E RX** decoding (`'`, `` ` ``, `0x1C`, `0x1D`, Base-91 alt, `[EMERG]`), 2-stage low-battery protection (`3450 mV` Wi-Fi OFF / `3300 mV` deep sleep), DTI `!` → `=`, `1-in-3` compact RF beacon cadence, anti-echo `TCPIP`, Core 0/1 `loraRxFlag` re-check, and `foldLatinToAscii()`.
+- **Messaging & UX:** `APRSThursday` / `APSPOT` presets, trackball/touch editable cursor, `8`-slot LRU RAM drafts (`704 B`), word-wrap (`46` bubble / `50` compose), `65`-char limit guard, dynamic `size 2` (`<= 25`) / `size 1` (`> 25`) compose font, `DebugLog` buffer expansion, Wi-Fi log compression, and `set_version.py` + `release.yml` tag guard.
 
 ---
 
 ## [0.1.0-beta.6] - 2026-12-21
 
-### Added
-- **AutoLog SD + Captura RTC:** volcado automático por lotes en Core 0 (`/debug/auto_XXXX.log`, rotación a `128 KB`, máx. `5` archivos, pausa sin USB si batería `<= 15%`) y ring-buffer de `3 KB` en `RTC_NOINIT_ATTR` con CRC32, activo solo en builds `-dev` / `-beta`.
-- **Debug Log:** versión `v<FW_VERSION>` visible en splash, menú, encabezado y cabecera `# FW=v...`.
-- **Radio / Mensajería:** cola anticolisión para ACKs por RF (`1,5 s`), tabla `s_igateRfHeard` y watchdog APRS-IS (`90 s`).
-
-### Changed
-- **UI:** renombrado **"Monitor RF"** a **"Debug Log"**.
-- **Mensajería:** backoff dinámico diferenciado (`35/70/120 s` en IS; `60/120/180 s` en RF/iGate).
-
-### Fixed
-- **Pantalla / Teclado:** despertar instantáneo por backlight PWM desacoplado de `_spiMutex`, `drainKeyboardQueue()` y guardas de rebote (`300 ms` / `400 ms`).
-- **Mensajería:** recorte de espacios finales antes de deduplicar y `markAcked()` booleano.
+- Added SD `AutoLog` (`/debug/auto_XXXX.log`, `128 KB`, max `5` files, paused without USB at `<= 15%`) + `3 KB` CRC32 RTC crash ring-buffer (active only in `-dev`/`-beta`), `v<FW_VERSION>` display, RF ACK anti-collision queue (`1.5 s`), `s_igateRfHeard`, APRS-IS `90 s` watchdog, differentiated backoff (`35/70/120 s` IS vs. `60/120/180 s` RF/iGate), and lock-free PWM backlight wake.
 
 ---
 
 ## [0.1.0-beta.5]
 
-### Added
-- **Transporte:** modo manual **`HYB RF` / `HYB!`** (`RF_WIFI_MAP = 3`).
-- **Wi-Fi:** roaming *round-robin* y escaneo ordenado por RSSI descendente.
-- **Mapas y Flasheo Web:** Estudio Web (`tools/sd_preparer.html`) con `/maps/layers.json`, auditoría `403` y flasheo USB-C con MD5 y autodetección *merged*.
-- **Mensajería:** deduplicación entrante `(peer, msgId, text)` (`10 min`), bots y persistencia atómica en `/msgs/history.tsv`.
+- Added manual `HYB RF`/`HYB!` mode (`RF_WIFI_MAP = 3`), round-robin Wi-Fi roaming, Web Studio (`tools/sd_preparer.html`) with `/maps/layers.json`, `403` audit, MD5 USB-C flashing, incoming `(peer, msgId, text)` `10 min` deduplication, and atomic `/msgs/history.tsv` writes.

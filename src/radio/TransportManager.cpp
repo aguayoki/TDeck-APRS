@@ -273,6 +273,17 @@ static void applyAprsAmbiguity(String& latStr, String& lonStr, uint8_t ambig) {
     lonStr = String(lo);
 }
 
+static double beaconDistKm(double lat1, double lon1, double lat2, double lon2) {
+    double dLat = radians(lat2 - lat1);
+    double dLon = radians(lon2 - lon1);
+    double a = sin(dLat / 2.0) * sin(dLat / 2.0) +
+               cos(radians(lat1)) * cos(radians(lat2)) *
+               sin(dLon / 2.0) * sin(dLon / 2.0);
+    if (a < 0.0) a = 0.0;
+    if (a > 1.0) a = 1.0;
+    return 6371.0 * 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
+}
+
 static const char* unavailableBeaconReason(const SystemState* state, bool radioReady) {
     if (!state) return "estado invalido";
     bool isReady = state->wifiEnabled && state->aprsIsConnected;
@@ -1638,69 +1649,81 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
     applyAprsAmbiguity(latStr, lonStr, effAmbig);
     char sym = isSos ? '!' : _state->activeSymbol;
 
-    char cmtBuf[64];
+    uint8_t effMask = isSos ? 0x0F : (_state->beaconFieldsMask & 0x0F);
+    bool incCs  = (effMask & BCN_FLD_COURSE_SPEED) != 0;
+    bool incAlt = (effMask & BCN_FLD_ALTITUDE) != 0;
+    bool incTag = (effMask & BCN_FLD_POS_TAG) != 0;
+    bool incBat = (effMask & BCN_FLD_BATTERY) != 0;
+    uint8_t maxUserCmt = ConfigManager::getMaxCommentLen(effMask);
+
+    char cmtBuf[88];
     if (isSos) {
         snprintf(cmtBuf, sizeof(cmtBuf), "EMERGENCY SOS - %s", _state->aprsComment);
     } else if (customComment && customComment[0] != '\0') {
         strncpy(cmtBuf, customComment, sizeof(cmtBuf) - 1);
         cmtBuf[sizeof(cmtBuf) - 1] = '\0';
     } else {
-        strncpy(cmtBuf, _state->aprsComment, sizeof(cmtBuf) - 1);
-        cmtBuf[sizeof(cmtBuf) - 1] = '\0';
+        size_t copyLen = min((size_t)maxUserCmt, strlen(_state->aprsComment));
+        if (copyLen >= sizeof(cmtBuf)) copyLen = sizeof(cmtBuf) - 1;
+        memcpy(cmtBuf, _state->aprsComment, copyLen);
+        cmtBuf[copyLen] = '\0';
     }
 
-    // Rumbo/velocidad APRS (ccc/sss en grados/nudos) solo con GPS en vivo y en movimiento
+    double distSinceLastKm = (_lastBeaconMs != 0)
+                                 ? beaconDistKm(_lastBeaconLat, _lastBeaconLon, _state->lat, _state->lon)
+                                 : 999.0;
+    bool realMotion = (_state->speedKmh >= 15.0f) || (distSinceLastKm >= 0.020);
+
     char csBuf[10] = "";
-    if (effAmbig == 0U &&
-        isLiveGpsPosition(_state) &&
+    if (incCs && effAmbig == 0U && isLiveGpsPosition(_state) &&
         _state->operatingMode != OperatingMode::FIXED &&
-        _state->speedKmh >= 4.0f) {
+        _state->speedKmh >= 5.5f && realMotion) {
         int knots = (int)lroundf(_state->speedKmh / 1.852f);
         if (knots < 1) knots = 1;
         if (knots > 999) knots = 999;
         float normHdg = fmodf(fmodf(_state->lastValidHeading, 360.0f) + 360.0f, 360.0f);
         int hdg = (int)lroundf(normHdg);
-        if (hdg <= 0 || hdg > 360) hdg = 360; // APRS 1.0.1: 360 = Norte (000 = desconocido)
+        if (hdg <= 0 || hdg > 360) hdg = 360;
         snprintf(csBuf, sizeof(csBuf), "%03d/%03d", hdg, knots);
     }
 
-    // Telemetria compacta de bateria (bajo USB el ADC lee el riel de 5V, no la celda Li-Po)
     char batFull[12] = "";
     char batShort[16] = "";
-    if (_state->externalPower) {
-        strncpy(batFull, " USB", sizeof(batFull) - 1);
-        strncpy(batShort, " USB", sizeof(batShort) - 1);
-    } else if (_batteryMv > 2000U) {
-        snprintf(batFull, sizeof(batFull), " %.2fV", _batteryMv / 1000.0f);
-        snprintf(batShort, sizeof(batShort), " %.2fV %u%%",
-                 _batteryMv / 1000.0f, (unsigned)_state->batteryPct);
-    }
-
-    // Etiqueta compacta cuando la posicion no proviene de GPS en vivo (solo si aplica)
-    const char* srcTag = "";
-    if (!isLiveGpsPosition(_state)) {
-        if (_state->posSource == PositionSource::MANUAL) {
-            srcTag = " [MAN]";
-        } else if (_state->posSource == PositionSource::GPS_LAST ||
-                   _state->posSource == PositionSource::GPS_LIVE) {
-            srcTag = " [LGPS]";
-        } else {
-            srcTag = " [NO-FIX]";
+    if (incBat) {
+        if (_state->externalPower) {
+            strncpy(batFull, " USB", sizeof(batFull) - 1);
+            strncpy(batShort, " USB", sizeof(batShort) - 1);
+        } else if (_batteryMv > 2000U) {
+            snprintf(batFull, sizeof(batFull), " %.2fV", _batteryMv / 1000.0f);
+            snprintf(batShort, sizeof(batShort), " %.2fV %u%%",
+                     _batteryMv / 1000.0f, (unsigned)_state->batteryPct);
         }
     }
 
+    const char* srcTag = "";
+    if (incTag && !isLiveGpsPosition(_state)) {
+        if (_state->posSource == PositionSource::MANUAL) srcTag = " [MAN]";
+        else if (_state->posSource == PositionSource::GPS_LAST || _state->posSource == PositionSource::GPS_LIVE) srcTag = " [LGPS]";
+        else srcTag = " [NO-FIX]";
+    }
+
     char altBuf[12] = "";
-    if (effAmbig < 2U) {
+    if (incAlt && effAmbig < 2U) {
         int altFeet = (int)round(_state->altitudeM * 3.28084f);
         long altClamped = (long)constrain(altFeet, -999, 999999);
         snprintf(altBuf, sizeof(altBuf), "/A=%06ld", altClamped);
     }
 
-    char infoFull[148];
-    snprintf(infoFull, sizeof(infoFull), "=%s/%s%c%s%s %s%s%s",
-             latStr.c_str(), lonStr.c_str(), sym, csBuf, altBuf, cmtBuf, srcTag, batFull);
+    char infoFull[176];
+    if (cmtBuf[0] != '\0') {
+        snprintf(infoFull, sizeof(infoFull), "=%s/%s%c%s%s %s%s%s",
+                 latStr.c_str(), lonStr.c_str(), sym, csBuf, altBuf, cmtBuf, srcTag, batFull);
+    } else {
+        snprintf(infoFull, sizeof(infoFull), "=%s/%s%c%s%s%s%s",
+                 latStr.c_str(), lonStr.c_str(), sym, csBuf, altBuf, srcTag, batFull);
+    }
 
-    char infoCompact[88];
+    char infoCompact[96];
     snprintf(infoCompact, sizeof(infoCompact), "=%s/%s%c%s%s%s%s",
              latStr.c_str(), lonStr.c_str(), sym, csBuf, altBuf, srcTag, batShort);
 
@@ -1721,7 +1744,10 @@ bool TransportManager::sendPositionBeacon(bool isSos, const char* customComment)
                   (_state->transportMode == TransportMode::AUTO_HYBRID && (isSos || !okIs));
     if (sendRf) {
         bool hasCustom = (customComment && customComment[0] != '\0');
-        bool fullOnRf = isSos || hasCustom || ((_rfBeaconTxCount % kBeaconCommentEveryN) == 0);
+        uint32_t everyN = (_state->beaconCommentEveryN >= 1 && _state->beaconCommentEveryN <= ConfigManager::kBeaconEveryNMax)
+                              ? (uint32_t)_state->beaconCommentEveryN
+                              : kBeaconCommentEveryN;
+        bool fullOnRf = isSos || hasCustom || ((_rfBeaconTxCount % everyN) == 0);
         const char* path = resolveRfPath(_config, _state, isSos);
         String packet = buildRfAprsFrame(_state->activeCallsign, path, fullOnRf ? infoFull : infoCompact);
         okRf = transmitLoraAx25(packet, isSos);
@@ -1927,24 +1953,28 @@ void TransportManager::checkBeaconSchedule() {
         due = (_lastBeaconMs == 0 || (now - _lastBeaconMs >= interval));
     } else {
         float spd = _state->speedKmh;
+        double movedKm = (_lastBeaconMs != 0)
+                             ? beaconDistKm(_lastBeaconLat, _lastBeaconLon, _state->lat, _state->lon)
+                             : 999.0;
+        bool movedReal = (movedKm >= 0.030);
         uint32_t intervalMs = 180000UL;
         float turnThreshold = 32.0f;
 
         if (_state->operatingMode == OperatingMode::WALK) {
-            intervalMs = (spd > 2.0f) ? 60000UL : 180000UL;
+            intervalMs = (spd > 2.5f && movedReal) ? 60000UL : 180000UL;
             turnThreshold = 40.0f;
         } else if (_state->operatingMode == OperatingMode::BIKE) {
-            intervalMs = (spd > 8.0f) ? 35000UL : 120000UL;
+            intervalMs = (spd > 8.0f && movedReal) ? 35000UL : 120000UL;
             turnThreshold = 30.0f;
         } else if (_state->operatingMode == OperatingMode::DRIVE) {
             if (spd >= 70.0f) intervalMs = 20000UL;
-            else if (spd >= 25.0f) intervalMs = 35000UL;
+            else if (spd >= 25.0f && movedReal) intervalMs = 35000UL;
             else intervalMs = 120000UL;
             turnThreshold = 25.0f;
         }
 
         float hdgDiff = fabs(fmod(_state->lastValidHeading - _lastBeaconHeading + 540.0f, 360.0f) - 180.0f);
-        bool turnTrigger = (spd >= 5.0f) && (hdgDiff >= turnThreshold) && (now - _lastBeaconMs >= 15000UL);
+        bool turnTrigger = (spd >= 6.0f) && movedReal && (hdgDiff >= turnThreshold) && (now - _lastBeaconMs >= 20000UL);
         due = (_lastBeaconMs == 0 || (now - _lastBeaconMs >= intervalMs) || turnTrigger);
     }
 

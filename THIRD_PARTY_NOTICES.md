@@ -1,31 +1,31 @@
-# Avisos de Terceros y Atribuciones — TDeck-APRS
+# Third-Party Notices & Attributions — TDeck-APRS
 
-El código propio de **TDeck-APRS** se distribuye bajo **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — ver [`LICENSE`](LICENSE).
+Original **TDeck-APRS** source code is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [`LICENSE`](LICENSE).
 
-## Librerías de Firmware (`.pio/libdeps/`)
+## Firmware Libraries (`.pio/libdeps/`)
 
-| Librería | Licencia detectada / conocida | Notas |
+| Library | License | Notes |
 | :--- | :--- | :--- |
-| **`RadioLib`** | `MIT` | Control del transceptor LoRa `SX1262`. |
-| **`TFT_eSPI`** | `MIT` *(verificar aviso `LICENSE`/`FreeBSD` en la versión instalada)* | Renderizado TFT/sprites. |
-| **`PNGdec`** | `Apache-2.0` | Decodificación de teselas PNG `256×256` a `RGB565` (compatible con `GPL-3.0-or-later`). |
-| **`TinyGPSPlus` / `TinyGPS`** | `LGPL-2.1` |
-| **Arduino-ESP32 / ESP-IDF** | `LGPL-2.1` / `Apache-2.0` | Plataforma base ESP32-S3 (compatibles con `GPL-3.0-or-later`). |
+| **`RadioLib`** | `MIT` | `SX1262` LoRa transceiver driver. |
+| **`TFT_eSPI`** | `MIT` *(check installed `LICENSE`)* | TFT display & PSRAM sprite rendering. |
+| **`PNGdec`** | `Apache-2.0` | `256×256` PNG-to-`RGB565` tile decoding (compatible with `GPL-3.0-or-later`). |
+| **`TinyGPSPlus`** | `LGPL-2.1` *(verified during `v0.2.0-beta.3` audit)* | NMEA parsing (compatible with `GPL-3.0-or-later`). |
+| **Arduino-ESP32 / ESP-IDF** | `LGPL-2.1` / `Apache-2.0` | ESP32-S3 platform runtime (compatible with `GPL-3.0-or-later`). |
 
-> *Nota de compatibilidad:* `GPL-3.0-or-later` es compatible con `MIT`, `BSD`, `LGPL-2.1` y `Apache-2.0` (a diferencia de `GPL-2.0-only`, que no es compatible con `Apache-2.0`).
+> *Compatibility note:* `GPL-3.0-or-later` is compatible with `MIT`, `BSD`, `LGPL-2.1`, and `Apache-2.0`.
 
-## Proyectos de Referencia e Inspiración
+## Reference Projects & Inspiration
 
-* **`LoRa_APRS_Tracker` / `LoRa_APRS_iGate` (Ricardo Guzmán, `CE2RXU`)** (`GPL-3.0`): referencia conceptual y aprendizajes de interoperabilidad LoRa APRS (CAD en `SF12`, rumbo/velocidad, guard de vuelo, Mic-E, mensajería y compatibilidad con iGates; su bot APRS continúa operando como `CA2RXU-15`). Adoptar **`GPL-3.0-or-later`** asegura cumplimiento pleno en caso de existir fragmentos o patrones derivados.
+* **`LoRa_APRS_Tracker` / `LoRa_APRS_iGate` (Ricardo Guzmán, `CE2RXU`)** (`GPL-3.0`): conceptual reference and LoRa APRS interoperability lessons (`SF12` CAD, course/speed, flight guard, Mic-E, messaging, and iGate compatibility; his APRS bot remains active as `CA2RXU-15`). Using **`GPL-3.0-or-later`** ensures full compliance.
 
-## Datos Cartográficos y Servicios
+## Map Data & Tile Providers
 
-Los datos de mapas descargados por el usuario **no** están cubiertos por la licencia `GPL-3.0-or-later`:
+Downloaded map tiles are **not** covered by `GPL-3.0-or-later`:
 
-* **OpenStreetMap:** `© OpenStreetMap contributors` (sujeto a política de uso de `tile.openstreetmap.org`).
+* **OpenStreetMap:** `© OpenStreetMap contributors` (subject to `tile.openstreetmap.org` usage policy).
 * **OpenTopoMap:** `© OpenStreetMap contributors, SRTM | © OpenTopoMap`.
-* **Thunderforest:** `Maps © Thunderforest, Data © OpenStreetMap contributors` (requiere API Key personal).
+* **Thunderforest:** `Maps © Thunderforest, Data © OpenStreetMap contributors` (personal API key required).
 
-## Herramientas Web (`tools/sd_preparer.html`)
+## Web Tooling (`tools/sd_preparer.html`)
 
-Si `tools/sd_preparer.html` carga librerías externas (p. ej. `esptool-js` vía CDN o `Leaflet`), conserva sus respectivos avisos de licencia (`Apache-2.0` / `MIT` / `BSD-2-Clause`).
+External libraries loaded by `tools/sd_preparer.html` (e.g. `esptool-js`, `Leaflet`) retain their respective upstream licenses (`Apache-2.0` / `MIT` / `BSD-2-Clause`).

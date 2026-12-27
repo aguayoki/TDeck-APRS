@@ -1,4 +1,5 @@
 #include "UIManager.h"
+#include "defaults.h"
 #include <WiFi.h>
 #include <cmath>
 
@@ -17,6 +18,16 @@ bool UIManager::isEditableTextSetting(int row) const {
             row == SET_MAP_API_KEY);
 }
 
+size_t UIManager::getEditableTextMaxLen(int row) const {
+    if (row == SET_CALLSIGN) return 9U;
+    if (row == SET_MAN_GRID) return 6U;
+    if (row == SET_COMMENT) return (size_t)ConfigManager::getMaxCommentLen(_state->beaconFieldsMask);
+    if (row == SET_MAP_API_KEY) return 46U;
+    if (row == SET_LORA_CUSTOM_FREQ) return 7U;
+    if (row >= SET_MAN_LAT && row <= SET_MAN_ALT) return 11U;
+    return 32U;
+}
+
 bool UIManager::isActionSetting(int row) const {
     return (row == SET_COPY_GPS || row == SET_WIFI_SCAN || row == SET_SD_SYNC);
 }
@@ -25,7 +36,7 @@ void UIManager::scanNearbyWifiNetworks() {
     if (!_state->wifiEnabled) {
         _transport->setWifiPower(true);
     }
-    showToast("Escaneando redes WiFi...");
+    showToast(uiStr(_state->uiLang).wifiScanning);
 
     // Pausa reintentos WiFi.begin() en Core 0 durante el escaneo para evitar WIFI_SCAN_FAILED
     _state->wifiScanInProgress = true;
@@ -94,7 +105,7 @@ void UIManager::scanNearbyWifiNetworks() {
         _wifiScanRow = 0;
         _wifiTargetSlot = 0;
     } else {
-        showToast("No se encontraron redes WiFi");
+        showToast(uiStr(_state->uiLang).wifiNoneFound);
     }
     _needsFullRedraw = true;
 }
@@ -112,9 +123,9 @@ void UIManager::startEditingOrActionSetting() {
             _state->manualAltM = _state->gpsValid ? _state->altitudeM : _state->lastGpsAltM;
             _config->latLonToMaidenhead(_state->manualLat, _state->manualLon, _state->manualGrid);
             _config->save(*_state);
-            showToast("GPS copiado a Manual");
+            showToast(uiStr(_state->uiLang).setGpsCopied);
         } else {
-            showToast("Sin coordenadas GPS previas");
+            showToast(uiStr(_state->uiLang).setNoGpsPrev);
         }
         return;
     }
@@ -134,9 +145,9 @@ void UIManager::startEditingOrActionSetting() {
             }
             _state->mapLayer = _maps->ensureValidLayer(_state->mapLayer);
             clearTileAndMissingCache();
-            showToast(imported ? "SD importada (cfg + capas)" : "SD respaldada (cfg + capas)");
+            showToast(imported ? uiStr(_state->uiLang).setSdImported : uiStr(_state->uiLang).setSdBackedUp);
         } else {
-            showToast("MicroSD no disponible");
+            showToast(uiStr(_state->uiLang).setSdUnavailable);
         }
         _needsFullRedraw = true;
         return;
@@ -166,7 +177,7 @@ void UIManager::confirmEditingSelector() {
         applyTransportMode(_state->transportMode);
     } else {
         _config->save(*_state);
-        showToast("Guardado en NVS y SD");
+        showToast(_state->sdMounted ? uiStr(_state->uiLang).setSaved : uiStr(_state->uiLang).setSavedNoSd);
     }
     _needsFullRedraw = true;
 }
@@ -191,6 +202,7 @@ void UIManager::startEditingSetting() {
         case SET_MAP_API_KEY: _settingEditBuf = String(_state->mapApiKey); break;
         default:              _editingSetting = false; break;
     }
+    _settingEditCursor = _editingSetting ? _settingEditBuf.length() : 0;
     _needsFullRedraw = true;
 }
 
@@ -207,20 +219,35 @@ void UIManager::commitEditingSetting() {
                 _config->applyOperatingMode(*_state);
             }
             break;
-        case SET_COMMENT:
+        case SET_COMMENT: {
+            uint8_t dynMax = ConfigManager::getMaxCommentLen(_state->beaconFieldsMask);
+            bool trimmed = (_settingEditBuf.length() > dynMax);
+            if (trimmed) _settingEditBuf = _settingEditBuf.substring(0, dynMax);
             strncpy(_state->aprsComment, _settingEditBuf.c_str(), sizeof(_state->aprsComment) - 1);
             _state->aprsComment[sizeof(_state->aprsComment) - 1] = '\0';
+            if (trimmed) {
+                char msg[36];
+                snprintf(msg, sizeof(msg), uiStr(_state->uiLang).setCmtTrimmedFmt, (unsigned)dynMax);
+                _editingSetting = false;
+                _settingEditCursor = 0;
+                _config->save(*_state);
+                showToast(msg);
+                _needsFullRedraw = true;
+                return;
+            }
             break;
+        }
         case SET_MAN_GRID: {
             double gLat = 0.0, gLon = 0.0;
             if (_config->maidenheadToLatLon(_settingEditBuf.c_str(), gLat, gLon)) {
                 _state->manualLat = gLat;
                 _state->manualLon = gLon;
                 _config->latLonToMaidenhead(gLat, gLon, _state->manualGrid);
-                showToast("Grid -> Coordenadas OK");
+                showToast(uiStr(_state->uiLang).setGridOk);
             } else {
-                showToast("Grid invalido (ej: JJ00aa)");
+                showToast(uiStr(_state->uiLang).setGridInvalid);
                 _editingSetting = false;
+                _settingEditCursor = 0;
                 _needsFullRedraw = true;
                 return;
             }
@@ -258,8 +285,9 @@ void UIManager::commitEditingSetting() {
         case SET_LORA_CUSTOM_FREQ: {
             float v = _settingEditBuf.toFloat();
             if (!std::isfinite(v) || v < 420.0f || v > 450.0f) {
-                showToast("Rango 70cm: 420-450 MHz");
+                showToast(uiStr(_state->uiLang).setFreqRangeErr);
                 _editingSetting = false;
+                _settingEditCursor = 0;
                 _needsFullRedraw = true;
                 return;
             }
@@ -268,7 +296,7 @@ void UIManager::commitEditingSetting() {
             _state->radioConfigDirty = true;
             _editingSetting = false;
             _config->save(*_state);
-            showToast((v < 430.0f || v > 440.0f) ? "Fuera 430-440: verif. RX/ROE" : "Freq custom guardada");
+            showToast((v < 430.0f || v > 440.0f) ? uiStr(_state->uiLang).setFreqWarnOob : uiStr(_state->uiLang).setFreqSaved);
             _needsFullRedraw = true;
             return;
         }
@@ -286,8 +314,9 @@ void UIManager::commitEditingSetting() {
     }
 
     _editingSetting = false;
+    _settingEditCursor = 0;
     _config->save(*_state);
-    showToast("Guardado en NVS y SD");
+    showToast(_state->sdMounted ? uiStr(_state->uiLang).setSaved : uiStr(_state->uiLang).setSavedNoSd);
 
     if (_settingsRow >= SET_W1_SSID && _settingsRow <= SET_W3_PASS && _state->wifiEnabled) {
         _transport->setWifiPower(false);
@@ -321,6 +350,17 @@ void UIManager::cycleSettingValue(int delta) {
     }
 
     switch (_settingsRow) {
+        case SET_UI_LANG: _state->uiLang = (_state->uiLang == 0) ? 1 : 0; break;
+        case SET_BCN_CMT_EVERY: {
+            uint8_t cur = (_state->beaconCommentEveryN >= 1 && _state->beaconCommentEveryN <= ConfigManager::kBeaconEveryNMax)
+                              ? _state->beaconCommentEveryN : DEFAULT_BEACON_CMT_EVERY_N;
+            _state->beaconCommentEveryN = (uint8_t)(((int)cur - 1 + delta + ConfigManager::kBeaconEveryNMax) % ConfigManager::kBeaconEveryNMax + 1);
+            break;
+        }
+        case SET_BCN_CS:      _state->beaconFieldsMask ^= BCN_FLD_COURSE_SPEED; break;
+        case SET_BCN_ALT:     _state->beaconFieldsMask ^= BCN_FLD_ALTITUDE; break;
+        case SET_BCN_POS_TAG: _state->beaconFieldsMask ^= BCN_FLD_POS_TAG; break;
+        case SET_BCN_BAT:     _state->beaconFieldsMask ^= BCN_FLD_BATTERY; break;
         case SET_AUTO_SSID:
             _state->autoSsidByMode = !_state->autoSsidByMode;
             _config->applyOperatingMode(*_state);
@@ -414,58 +454,10 @@ void UIManager::cycleSettingValue(int delta) {
 }
 
 void UIManager::drawSettingsView(TFT_eSprite& gfx) {
-    const char* labels[SET_TOTAL_COUNT] = {
-        "Indicativo/SSID",
-        "SSID por Modo",
-        "SSID Caminar",
-        "SSID Bicicleta",
-        "SSID Conducir",
-        "SSID Est. Fija",
-        "Simbolo Caminar",
-        "Simbolo Bicicleta",
-        "Simbolo Conducir",
-        "Simbolo Est. Fija",
-        "Comentario APRS",
-        "Origen Posicion",
-        "Ambiguedad APRS",
-        "Grid Maidenhead",
-        "Latitud Manual",
-        "Longitud Manual",
-        "Altitud Manual",
-        "Copiar GPS->Manual",
-        "Modo Transporte",
-        "Radio LoRa SX1262",
-        "Region LoRa 70cm",
-        "Frecuencia UHF",
-        "Freq Custom MHz",
-        "Potencia TX LoRa",
-        "Path APRS",
-        "Servidor APRS-IS",
-        "WiFi Activo",
-        "Escanear WiFi",
-        "WiFi 1 SSID",
-        "WiFi 1 Clave",
-        "WiFi 2 SSID",
-        "WiFi 2 Clave",
-        "WiFi 3 SSID",
-        "WiFi 3 Clave",
-        "Capa Mapa",
-        "API Key Mapas",
-        "SmartBeaconing",
-        "Alertas Sonoras",
-        "Apagado Pantalla",
-        "Brillo Pantalla",
-        "Baudrate GPS",
-        "Huso Horario",
-        "Sincronizar SD"
-    };
-
+    const UiStrings& tr = uiStr(_state->uiLang);
     int visibleRows = _editingSetting ? 7 : 9;
     int startRow = max(0, _settingsRow - (visibleRows - 2));
-    if (startRow + visibleRows > SET_TOTAL_COUNT) {
-        startRow = max(0, SET_TOTAL_COUNT - visibleRows);
-    }
-
+    if (startRow + visibleRows > SET_TOTAL_COUNT) startRow = max(0, SET_TOTAL_COUNT - visibleRows);
     for (int r = 0; r < visibleRows; r++) {
         int idx = startRow + r;
         int y = 25 + r * 18;
@@ -473,12 +465,10 @@ void UIManager::drawSettingsView(TFT_eSprite& gfx) {
         bool isThisSelEditing = (_editingSelector && idx == _settingsRow && isSelRow);
         uint16_t bg = (idx == _settingsRow) ? (isThisSelEditing ? TFT_DARKCYAN : 0x2965) : TFT_BLACK;
         gfx.fillRect(4, y, 312, 17, bg);
-
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_WHITE, bg);
         gfx.setCursor(10, y + 5);
-        gfx.print(labels[idx]);
-
+        gfx.print(tr.setLabels[idx]);
         if (idx >= SET_SYM_WALK && idx <= SET_SYM_FIXED) {
             char sym = _state->modeSymbols[idx - SET_SYM_WALK];
             drawAprsSymbol(gfx, 185, y + 2, sym);
@@ -488,141 +478,189 @@ void UIManager::drawSettingsView(TFT_eSprite& gfx) {
             else gfx.printf("'%c'", sym);
             continue;
         }
-
         char rawVal[32];
         switch (idx) {
+            case SET_UI_LANG:     snprintf(rawVal, sizeof(rawVal), "%s", _state->uiLang == 0 ? tr.setLangEs : tr.setLangEn); break;
             case SET_CALLSIGN:    snprintf(rawVal, sizeof(rawVal), "[%s]", _state->baseCallsign); break;
-            case SET_AUTO_SSID:   snprintf(rawVal, sizeof(rawVal), "%s", _state->autoSsidByMode ? "POR MODO" : "FIJO"); break;
+            case SET_AUTO_SSID:   snprintf(rawVal, sizeof(rawVal), "%s", _state->autoSsidByMode ? tr.setByMode : tr.setFixed); break;
             case SET_SSID_WALK:
             case SET_SSID_BIKE:
             case SET_SSID_DRIVE:
             case SET_SSID_FIXED: {
                 uint8_t sVal = _state->modeSsids[idx - SET_SSID_WALK];
-                if (sVal == 0) snprintf(rawVal, sizeof(rawVal), "BASE (0)");
+                if (sVal == 0) snprintf(rawVal, sizeof(rawVal), "%s", tr.setBase0);
                 else snprintf(rawVal, sizeof(rawVal), "-%u", (unsigned)sVal);
                 break;
             }
-            case SET_COMMENT:     snprintf(rawVal, sizeof(rawVal), "%.18s", _state->aprsComment); break;
-            case SET_POS_MODE:
-                snprintf(rawVal, sizeof(rawVal), "%s",
-                         _state->positionMode == PositionMode::AUTO_PRIO ? "AUTO GPS>MAN" :
-                         _state->positionMode == PositionMode::LAST_GPS ? "ULTIMO GPS" : "MANUAL FIJA");
+            case SET_COMMENT:
+                if (strlen(_state->aprsComment) > 20) snprintf(rawVal, sizeof(rawVal), "%.18s..", _state->aprsComment);
+                else snprintf(rawVal, sizeof(rawVal), "%.20s", _state->aprsComment);
                 break;
-            case SET_POS_AMBIGUITY:
-                snprintf(rawVal, sizeof(rawVal), "%s",
-                         _state->posAmbiguity == 0 ? "Exacta" :
-                         _state->posAmbiguity == 1 ? "~185m (1)" :
-                         _state->posAmbiguity == 2 ? "~1.8km (2)" : "~18km (3)");
+            case SET_BCN_CMT_EVERY: {
+                uint8_t ev = (_state->beaconCommentEveryN >= 1 && _state->beaconCommentEveryN <= 3) ? _state->beaconCommentEveryN : 3;
+                if (ev == 1) snprintf(rawVal, sizeof(rawVal), "%s", tr.setEveryAll);
+                else snprintf(rawVal, sizeof(rawVal), tr.setEveryFmt, (unsigned)ev);
                 break;
-            case SET_MAN_GRID:
-                snprintf(rawVal, sizeof(rawVal), "[%s]", _state->manualGrid[0] ? _state->manualGrid : "sin fijar");
-                break;
+            }
+            case SET_BCN_CS:      snprintf(rawVal, sizeof(rawVal), "%s", (_state->beaconFieldsMask & BCN_FLD_COURSE_SPEED) ? "ON" : "OFF"); break;
+            case SET_BCN_ALT:     snprintf(rawVal, sizeof(rawVal), "%s", (_state->beaconFieldsMask & BCN_FLD_ALTITUDE) ? "ON" : "OFF"); break;
+            case SET_BCN_POS_TAG: snprintf(rawVal, sizeof(rawVal), "%s", (_state->beaconFieldsMask & BCN_FLD_POS_TAG) ? "ON" : "OFF"); break;
+            case SET_BCN_BAT:     snprintf(rawVal, sizeof(rawVal), "%s", (_state->beaconFieldsMask & BCN_FLD_BATTERY) ? "ON" : "OFF"); break;
+            case SET_POS_MODE:    snprintf(rawVal, sizeof(rawVal), "%s", _state->positionMode == PositionMode::AUTO_PRIO ? tr.posAutoGpsMan : _state->positionMode == PositionMode::LAST_GPS ? tr.posLastGps : tr.posManualFixed); break;
+            case SET_POS_AMBIGUITY: snprintf(rawVal, sizeof(rawVal), "%s", _state->posAmbiguity == 0 ? tr.setExact : _state->posAmbiguity == 1 ? "~185m (1)" : _state->posAmbiguity == 2 ? "~1.8km (2)" : "~18km (3)"); break;
+            case SET_MAN_GRID:    snprintf(rawVal, sizeof(rawVal), "[%s]", _state->manualGrid[0] ? _state->manualGrid : tr.setUnset); break;
             case SET_MAN_LAT:     snprintf(rawVal, sizeof(rawVal), "[%.5f]", _state->manualLat); break;
             case SET_MAN_LON:     snprintf(rawVal, sizeof(rawVal), "[%.5f]", _state->manualLon); break;
             case SET_MAN_ALT:     snprintf(rawVal, sizeof(rawVal), "[%.0f m]", _state->manualAltM); break;
-            case SET_COPY_GPS:    snprintf(rawVal, sizeof(rawVal), "[CLICK COPIAR]"); break;
-            case SET_TRANSPORT:
-                snprintf(rawVal, sizeof(rawVal), "%s",
-                         _state->transportMode == TransportMode::LORA_ONLY ? "SOLO RF" :
-                         _state->transportMode == TransportMode::RF_WIFI_MAP ? "HYB RF (MAP)" :
-                         _state->transportMode == TransportMode::WIFI_IS ? "APRS-IS" : "HIBRIDO");
-                break;
+            case SET_COPY_GPS:    snprintf(rawVal, sizeof(rawVal), "%s", tr.setClickCopy); break;
+            case SET_TRANSPORT:   snprintf(rawVal, sizeof(rawVal), "%s", _state->transportMode == TransportMode::LORA_ONLY ? tr.fltRfLong : _state->transportMode == TransportMode::RF_WIFI_MAP ? "HYB RF (MAP)" : _state->transportMode == TransportMode::WIFI_IS ? "APRS-IS" : tr.setHybridWord); break;
             case SET_LORA:        snprintf(rawVal, sizeof(rawVal), "%s", _state->loraEnabled ? "ON" : "SLEEP"); break;
-            case SET_LORA_REGION:
-                snprintf(rawVal, sizeof(rawVal), "%s",
-                         _state->loraRegionIdx == 0 ? "R1 (EU/AF)" :
-                         _state->loraRegionIdx == 1 ? "R2 (Americas)" :
-                         _state->loraRegionIdx == 2 ? "R3 (APAC)" : "CUSTOM 70cm");
-                break;
+            case SET_LORA_REGION: snprintf(rawVal, sizeof(rawVal), "%s", _state->loraRegionIdx == 0 ? "R1 (EU/AF)" : _state->loraRegionIdx == 1 ? "R2 (Americas)" : _state->loraRegionIdx == 2 ? "R3 (APAC)" : tr.setRegCustom); break;
             case SET_LORA_FREQ:   snprintf(rawVal, sizeof(rawVal), "%s", _config->getLoRaFreqLabel(_state->loraFreqIdx)); break;
             case SET_LORA_CUSTOM_FREQ: snprintf(rawVal, sizeof(rawVal), "[%.3f MHz]", _state->loraCustomFreqMhz); break;
-            case SET_LORA_POWER:  snprintf(rawVal, sizeof(rawVal), "%s", _config->getLoRaPowerLabel(_state->loraPowerIdx)); break;
-            case SET_APRS_PATH:   snprintf(rawVal, sizeof(rawVal), "%s", _config->getAprsPathLabel(_state->aprsPathIdx)); break;
+            case SET_LORA_POWER:  snprintf(rawVal, sizeof(rawVal), "%s", tr.setPwrLabels[_state->loraPowerIdx % 4]); break;
+            case SET_APRS_PATH:   snprintf(rawVal, sizeof(rawVal), "%s", tr.setPathLabels[_state->aprsPathIdx % 2]); break;
             case SET_APRS_SERVER: snprintf(rawVal, sizeof(rawVal), "%.18s", _config->getAprsIsServer(_state->aprsIsServerIdx)); break;
             case SET_WIFI_EN:
                 if (!_state->wifiEnabled) snprintf(rawVal, sizeof(rawVal), "OFF");
-                else if (_state->wifiConnected) snprintf(rawVal, sizeof(rawVal), "ON R%u", _state->activeWifiSlot);
-                else snprintf(rawVal, sizeof(rawVal), "BUSCANDO");
+                else if (_state->wifiConnected) snprintf(rawVal, sizeof(rawVal), "ON R%u", (unsigned)(_state->activeWifiSlot + 1));
+                else snprintf(rawVal, sizeof(rawVal), "%s", tr.setSearching);
                 break;
-            case SET_WIFI_SCAN:   snprintf(rawVal, sizeof(rawVal), "[BUSCAR REDES]"); break;
-            case SET_W1_SSID:     snprintf(rawVal, sizeof(rawVal), "[%.16s]", strlen(_state->wifiSsids[0]) ? _state->wifiSsids[0] : "vacio"); break;
-            case SET_W1_PASS:     snprintf(rawVal, sizeof(rawVal), "[%s]", strlen(_state->wifiPasses[0]) ? "********" : "vacio"); break;
-            case SET_W2_SSID:     snprintf(rawVal, sizeof(rawVal), "[%.16s]", strlen(_state->wifiSsids[1]) ? _state->wifiSsids[1] : "vacio"); break;
-            case SET_W2_PASS:     snprintf(rawVal, sizeof(rawVal), "[%s]", strlen(_state->wifiPasses[1]) ? "********" : "vacio"); break;
-            case SET_W3_SSID:     snprintf(rawVal, sizeof(rawVal), "[%.16s]", strlen(_state->wifiSsids[2]) ? _state->wifiSsids[2] : "vacio"); break;
-            case SET_W3_PASS:     snprintf(rawVal, sizeof(rawVal), "[%s]", strlen(_state->wifiPasses[2]) ? "********" : "vacio"); break;
+            case SET_WIFI_SCAN:   snprintf(rawVal, sizeof(rawVal), "%s", tr.setScanNets); break;
+            case SET_W1_SSID:     snprintf(rawVal, sizeof(rawVal), "[%.16s]", strlen(_state->wifiSsids[0]) ? _state->wifiSsids[0] : tr.setEmpty); break;
+            case SET_W1_PASS:     snprintf(rawVal, sizeof(rawVal), "[%s]", strlen(_state->wifiPasses[0]) ? "********" : tr.setEmpty); break;
+            case SET_W2_SSID:     snprintf(rawVal, sizeof(rawVal), "[%.16s]", strlen(_state->wifiSsids[1]) ? _state->wifiSsids[1] : tr.setEmpty); break;
+            case SET_W2_PASS:     snprintf(rawVal, sizeof(rawVal), "[%s]", strlen(_state->wifiPasses[1]) ? "********" : tr.setEmpty); break;
+            case SET_W3_SSID:     snprintf(rawVal, sizeof(rawVal), "[%.16s]", strlen(_state->wifiSsids[2]) ? _state->wifiSsids[2] : tr.setEmpty); break;
+            case SET_W3_PASS:     snprintf(rawVal, sizeof(rawVal), "[%s]", strlen(_state->wifiPasses[2]) ? "********" : tr.setEmpty); break;
             case SET_MAP_LAYER:   snprintf(rawVal, sizeof(rawVal), "%s", _maps->getLayerName(_state->mapLayer)); break;
-            case SET_MAP_API_KEY: snprintf(rawVal, sizeof(rawVal), "[%s]", strlen(_state->mapApiKey) ? "CONFIGURADA" : "sin clave"); break;
-            case SET_SMART_BCN:   snprintf(rawVal, sizeof(rawVal), "%s", _state->smartBeaconing ? "ACTIVO" : "FIJO"); break;
-            case SET_SOUND_ALERT:
-                snprintf(rawVal, sizeof(rawVal), "%s",
-                         _state->soundAlertMode == SoundAlertMode::ALL ? "TODAS" :
-                         _state->soundAlertMode == SoundAlertMode::MSG_ONLY ? "SOLO MSG" : "SILENCIO");
-                break;
-            case SET_SCR_TIMEOUT:
-                if (_state->screenTimeoutSec == 0) snprintf(rawVal, sizeof(rawVal), "NUNCA");
-                else snprintf(rawVal, sizeof(rawVal), "%ds", _state->screenTimeoutSec);
-                break;
+            case SET_MAP_API_KEY: snprintf(rawVal, sizeof(rawVal), "[%s]", strlen(_state->mapApiKey) ? tr.setConfigured : tr.setNoKey); break;
+            case SET_SMART_BCN:   snprintf(rawVal, sizeof(rawVal), "%s", _state->smartBeaconing ? tr.setActive : tr.setFixedWord); break;
+            case SET_SOUND_ALERT: snprintf(rawVal, sizeof(rawVal), "%s", _state->soundAlertMode == SoundAlertMode::ALL ? tr.setAll : _state->soundAlertMode == SoundAlertMode::MSG_ONLY ? tr.setMsgOnly : tr.setMute); break;
+            case SET_SCR_TIMEOUT: if (_state->screenTimeoutSec == 0) snprintf(rawVal, sizeof(rawVal), "%s", tr.setNever); else snprintf(rawVal, sizeof(rawVal), "%ds", _state->screenTimeoutSec); break;
             case SET_SCR_BRIGHT:  snprintf(rawVal, sizeof(rawVal), "%d%%", _state->screenBrightness); break;
-            case SET_GPS_BAUD:    snprintf(rawVal, sizeof(rawVal), "%s %lu", _state->gpsBaudMode == 0 ? "AUTO" : "FIJO", (unsigned long)_state->gpsBaudRate); break;
+            case SET_GPS_BAUD:    snprintf(rawVal, sizeof(rawVal), "%s %lu", _state->gpsBaudMode == 0 ? tr.setAuto : tr.setFixedWord, (unsigned long)_state->gpsBaudRate); break;
             case SET_UTC_OFFSET:  snprintf(rawVal, sizeof(rawVal), "UTC %+d", _state->utcOffsetHours); break;
-            case SET_SD_SYNC:     snprintf(rawVal, sizeof(rawVal), "[tdeck.json]"); break;
+            case SET_SD_SYNC:     snprintf(rawVal, sizeof(rawVal), "%s", _state->sdMounted ? "[tdeck.json]" : tr.setSdNoCard); break;
             default:              rawVal[0] = '\0'; break;
         }
-
         char val[40];
-        if (isThisSelEditing) {
-            snprintf(val, sizeof(val), "< %s >", rawVal);
-        } else {
-            snprintf(val, sizeof(val), "%s", rawVal);
-        }
-
+        if (isThisSelEditing) snprintf(val, sizeof(val), "< %s >", rawVal);
+        else snprintf(val, sizeof(val), "%s", rawVal);
         bool isInactiveRow = ((idx >= SET_SSID_WALK && idx <= SET_SSID_FIXED && !_state->autoSsidByMode) ||
                               (idx == SET_LORA_CUSTOM_FREQ && _state->loraRegionIdx != 3) ||
-                              (idx == SET_LORA_FREQ && _state->loraRegionIdx == 3)) && !isThisSelEditing;
+                              (idx == SET_LORA_FREQ && _state->loraRegionIdx == 3) || (idx == SET_SD_SYNC && !_state->sdMounted)) && !isThisSelEditing;
         uint16_t valCol = (idx == SET_LORA && !_state->loraEnabled && !isThisSelEditing) ? TFT_ORANGE
                         : (isInactiveRow ? TFT_DARKGREY : TFT_YELLOW);
         gfx.setTextColor(valCol, bg);
         gfx.setCursor(164, y + 5);
         gfx.print(val);
     }
-
     if (_editingSetting) {
+        size_t maxLen = getEditableTextMaxLen(_settingsRow);
+        size_t curLen = _settingEditBuf.length();
+        size_t cCur = (_settingEditCursor <= curLen) ? _settingEditCursor : curLen;
+        bool isOver = (curLen > maxLen);
+        size_t rem = (curLen < maxLen) ? (maxLen - curLen) : 0U;
+        bool isWarn = (!isOver && rem > 0 && rem <= 10 && maxLen >= 20);
+        uint16_t boxBorder = (isOver || rem == 0) ? TFT_RED : (isWarn ? TFT_YELLOW : TFT_CYAN);
+
         gfx.fillRoundRect(4, 154, 312, 48, 5, 0x18E3);
-        gfx.drawRoundRect(4, 154, 312, 48, 5, TFT_CYAN);
+        gfx.drawRoundRect(4, 154, 312, 48, 5, boxBorder);
+        if (isOver || rem == 0) {
+            gfx.drawRoundRect(5, 155, 310, 46, 4, TFT_RED);
+        }
+
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_CYAN, 0x18E3);
         gfx.setCursor(10, 159);
-        gfx.printf("Editando %s (Enter = Guardar):", labels[_settingsRow]);
+        gfx.printf(tr.setEditingFmt, tr.setLabels[_settingsRow]);
 
-        gfx.setTextSize(2);
+        char cntBuf[24];
+        if (isOver) {
+            snprintf(cntBuf, sizeof(cntBuf), "%u/%u (+%u)",
+                     (unsigned)curLen, (unsigned)maxLen, (unsigned)(curLen - maxLen));
+        } else {
+            snprintf(cntBuf, sizeof(cntBuf), tr.msgCntFmt,
+                     (unsigned)curLen, (unsigned)maxLen, (unsigned)rem);
+        }
+        uint16_t pillBg = (isOver || rem == 0) ? TFT_RED : (isWarn ? 0x4100 : 0x1082);
+        uint16_t pillBd = (isOver || rem == 0) ? TFT_WHITE : (isWarn ? TFT_YELLOW : TFT_DARKCYAN);
+        uint16_t pillTx = (isOver || rem == 0) ? TFT_WHITE : (isWarn ? TFT_YELLOW : TFT_LIGHTGREY);
+        int pillW = (int)strlen(cntBuf) * 6 + 10;
+        int pillX = 311 - pillW;
+        gfx.fillRoundRect(pillX, 157, pillW, 13, 3, pillBg);
+        gfx.drawRoundRect(pillX, 157, pillW, 13, 3, pillBd);
+        gfx.setTextDatum(MC_DATUM);
+        gfx.setTextColor(pillTx, pillBg);
+        gfx.drawString(cntBuf, pillX + pillW / 2, 163);
+        gfx.setTextDatum(TL_DATUM);
+
+        gfx.drawFastHLine(8, 172, 304, 0x2965);
         gfx.setTextColor(TFT_WHITE, 0x18E3);
-        gfx.setCursor(10, 175);
-        String disp = _settingEditBuf;
-        if (disp.length() > 23) disp = disp.substring(disp.length() - 23);
-        gfx.print(disp + "_");
+        if (curLen <= kComposeSize2MaxChars) {
+            gfx.setTextSize(2);
+            if (curLen > 0) {
+                gfx.setCursor(8, 179);
+                gfx.print(_settingEditBuf);
+            }
+            int curX = 8 + (int)cCur * 12 - 1;
+            gfx.drawFastVLine(curX, 178, 17, TFT_CYAN);
+        } else {
+            gfx.setTextSize(1);
+            size_t outStart[2], outEnd[2];
+            int lineCount = computeComposeSpans(_settingEditBuf, kComposeCharsPerLine, outStart, outEnd);
+            if (lineCount == 1) {
+                if (outEnd[0] > outStart[0]) {
+                    gfx.setCursor(8, 183);
+                    gfx.print(_settingEditBuf.substring((unsigned int)outStart[0], (unsigned int)outEnd[0]));
+                }
+                size_t curCol = cCur - outStart[0];
+                if (curCol > kComposeCharsPerLine) curCol = kComposeCharsPerLine;
+                int curX = 8 + (int)curCol * 6 - 1;
+                gfx.drawFastVLine(curX, 182, 10, TFT_CYAN);
+            } else {
+                if (outEnd[0] > outStart[0]) {
+                    gfx.setCursor(8, 176);
+                    gfx.print(_settingEditBuf.substring((unsigned int)outStart[0], (unsigned int)outEnd[0]));
+                }
+                if (outEnd[1] > outStart[1]) {
+                    gfx.setCursor(8, 188);
+                    gfx.print(_settingEditBuf.substring((unsigned int)outStart[1], (unsigned int)outEnd[1]));
+                }
+                bool isSpaceBreak = (outStart[1] > outEnd[0]);
+                size_t curRow = 0;
+                size_t curCol = cCur;
+                if (isSpaceBreak ? (cCur <= outEnd[0]) : (cCur < outEnd[0])) {
+                    curRow = 0;
+                    curCol = cCur - outStart[0];
+                } else {
+                    curRow = 1;
+                    curCol = (cCur >= outStart[1]) ? (cCur - outStart[1]) : 0;
+                }
+                if (curCol > kComposeCharsPerLine) curCol = kComposeCharsPerLine;
+                int curX = 8 + (int)curCol * 6 - 1;
+                int curY = (curRow == 0) ? 175 : 187;
+                gfx.drawFastVLine(curX, curY, 10, TFT_CYAN);
+            }
+        }
     } else if (_editingSelector) {
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_CYAN, TFT_BLACK);
         gfx.setCursor(8, 192);
-        gfx.print("< / > o TB Izq/Der: Cambiar | OK/Click: Guardar");
+        gfx.print(tr.setSelHint);
     } else {
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_CYAN, TFT_BLACK);
         gfx.setCursor(8, 192);
-        gfx.printf("Pass:%u | Click/EDITAR: Cambiar | NTP:%s",
-                   _state->aprsPasscode, _state->ntpSynced ? "OK" : "--");
+        if (_state->sdMounted) {
+            gfx.printf(tr.setFooterFmt, _state->aprsPasscode, _state->ntpSynced ? "OK" : "--");
+        } else {
+            gfx.printf(tr.setFooterNoSdFmt, _state->aprsPasscode, _state->ntpSynced ? "OK" : "--");
+        }
     }
-
-    if (_wifiScanModal) {
-        drawWifiScanModal(gfx);
-    }
-
-    if (_editingSetting) {
-        drawBottomButtons(gfx, "CANCEL", "GUARDAR", "ATRAS", 0x03E0);
-    } else if (_editingSelector) {
-        drawBottomButtons(gfx, "<", "OK", ">", 0x03E0);
-    } else {
-        drawBottomButtons(gfx, "EDITAR", "---", "ATRAS", 0x2965);
-    }
+    if (_wifiScanModal) drawWifiScanModal(gfx);
+    if (_editingSetting) drawBottomButtons(gfx, tr.btnCancel, tr.btnSave, tr.btnBack, 0x03E0);
+    else if (_editingSelector) drawBottomButtons(gfx, "<", "OK", ">", 0x03E0);
+    else drawBottomButtons(gfx, tr.btnEdit, "---", tr.btnBack, 0x2965);
 }

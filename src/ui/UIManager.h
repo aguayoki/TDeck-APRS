@@ -6,6 +6,7 @@
 #include "../core/ConfigManager.h"
 #include "../core/AudioManager.h"
 #include "../core/DebugLog.h"
+#include "Strings.h"
 #include <SPI.h>
 #include <TFT_eSPI.h>
 #include <freertos/semphr.h>
@@ -34,7 +35,8 @@ struct VisibleMapPin {
 };
 
 enum SettingRowId : uint8_t {
-    SET_CALLSIGN = 0,
+    SET_UI_LANG = 0,
+    SET_CALLSIGN,
     SET_AUTO_SSID,
     SET_SSID_WALK,
     SET_SSID_BIKE,
@@ -45,6 +47,11 @@ enum SettingRowId : uint8_t {
     SET_SYM_DRIVE,
     SET_SYM_FIXED,
     SET_COMMENT,
+    SET_BCN_CMT_EVERY,
+    SET_BCN_CS,
+    SET_BCN_ALT,
+    SET_BCN_POS_TAG,
+    SET_BCN_BAT,
     SET_POS_MODE,
     SET_POS_AMBIGUITY,
     SET_MAN_GRID,
@@ -82,8 +89,10 @@ enum SettingRowId : uint8_t {
 
 class UIManager {
 public:
-    static const char* const kQuickBots[6];
-    static constexpr int kQuickBotCount = 6;
+    static const char* const kQuickBots[4];
+    static constexpr int kQuickBotCount = 4;
+    static constexpr int kCa2rxuPresetIdx = 4;
+    static constexpr int kCa3eapPresetIdx = 5;
     static constexpr int kAprsThursdayPresetIdx = 6;
     static constexpr int kApSpotPresetIdx = 7;
     static constexpr int kNewChatCustomIdx = 8;
@@ -190,9 +199,11 @@ private:
     bool _editingSetting = false;
     bool _editingSelector = false;
     String _settingEditBuf = "";
+    size_t _settingEditCursor = 0;
 
     char _statusToast[36] = "";
     uint32_t _toastUntilMs = 0;
+    uint32_t _lastManualBeaconMs = 0;
 
     bool _needsFullRedraw = true;
     uint32_t _lastRenderMs = 0;
@@ -222,6 +233,7 @@ private:
     void openDebugView();
     void saveDebugLogToSd();
     void selectChatPeer(const char* peer);
+    void activateNewChatItem(int itemIdx);
     void sendCurrentMessage();
     void saveCurrentDraft();
     void loadDraftForPeer(const char* peer);
@@ -231,6 +243,8 @@ private:
                                    size_t outStart[2], size_t outEnd[2]);
 
     bool isEditableTextSetting(int row) const;
+    size_t getEditableTextMaxLen(int row) const;
+    void moveSettingCursorVertical(int dir);
     bool isActionSetting(int row) const;
     void startEditingOrActionSetting();
     void confirmEditingSelector();

@@ -11,7 +11,7 @@ void UIManager::openStationModal(const StationInfo& st) {
 void UIManager::executeStationModalAction(uint8_t option) {
     if (option == 0) {
         if (!_modalStation.canMessage) {
-            showToast("Estacion sin mensajeria");
+            showToast(uiStr(_state->uiLang).toastNoMsg);
             _stationActionOption = 1;
             _needsFullRedraw = true;
             return;
@@ -23,7 +23,7 @@ void UIManager::executeStationModalAction(uint8_t option) {
         _stationActionModal = false;
         setNavigationTarget(_modalStation);
         _currentView = ActiveView::MAIN_TRACKER;
-        showToast("Target fijado");
+        showToast(uiStr(_state->uiLang).tgtSet);
     } else if (option == 2) {
         _stationActionModal = false;
         openMapCenteredOn(_modalStation);
@@ -56,6 +56,7 @@ bool UIManager::matchesStationFilter(const StationInfo& st) const {
 }
 
 const char* UIManager::getStationFilterShortName() const {
+    const UiStrings& tr = uiStr(_state ? _state->uiLang : 1);
     switch (_stationFilter) {
         case StationFilter::RF_ONLY:     return "RF";
         case StationFilter::IS_ONLY:     return "IS";
@@ -63,19 +64,20 @@ const char* UIManager::getStationFilterShortName() const {
         case StationFilter::OBJECTS:     return "OBJ";
         case StationFilter::WX_ONLY:     return "WX";
         case StationFilter::ALL:
-        default:                         return "TODAS";
+        default:                         return tr.fltAllShort;
     }
 }
 
 const char* UIManager::getStationFilterLongName() const {
+    const UiStrings& tr = uiStr(_state ? _state->uiLang : 1);
     switch (_stationFilter) {
-        case StationFilter::RF_ONLY:     return "SOLO RF";
-        case StationFilter::IS_ONLY:     return "APRS-IS";
-        case StationFilter::MSG_CAPABLE: return "CON MSG";
-        case StationFilter::OBJECTS:     return "OBJETOS";
-        case StationFilter::WX_ONLY:     return "CLIMA WX";
+        case StationFilter::RF_ONLY:     return tr.fltRfLong;
+        case StationFilter::IS_ONLY:     return tr.fltIsLong;
+        case StationFilter::MSG_CAPABLE: return tr.fltMsgLong;
+        case StationFilter::OBJECTS:     return tr.fltObjLong;
+        case StationFilter::WX_ONLY:     return tr.fltWxLong;
         case StationFilter::ALL:
-        default:                         return "TODAS";
+        default:                         return tr.fltAllLong;
     }
 }
 
@@ -119,33 +121,30 @@ bool UIManager::getFilteredStation(size_t filteredIdx, StationInfo& out) {
 }
 
 void UIManager::drawMenuView(TFT_eSprite& gfx) {
+    const UiStrings& tr = uiStr(_state->uiLang);
     const char* items[6] = {
-        "1. Estaciones",
-        "2. Mensajeria",
-        "3. Transmitir Baliza",
-        "4. Configuracion",
-        _state->sosActive ? "5. CANCELAR SOS" : "5. EMERGENCIA SOS",
-        "6. Debug Log"
+        tr.menuItems[0], tr.menuItems[1], tr.menuItems[2],
+        tr.menuItems[3], _state->sosActive ? tr.menuSosCancel : tr.menuSosStart, tr.menuItems[5]
     };
 
     char badges[6][14];
     snprintf(badges[0], sizeof(badges[0]), "%d RX", (int)_store->getStationCount());
     if (_state->unreadMessages > 0) {
-        snprintf(badges[1], sizeof(badges[1]), "%u NUEVO", _state->unreadMessages);
+        snprintf(badges[1], sizeof(badges[1]), tr.menuNewFmt, _state->unreadMessages);
     } else {
-        snprintf(badges[1], sizeof(badges[1]), "%u CHATS", (unsigned)_store->getConversationCount());
+        snprintf(badges[1], sizeof(badges[1]), tr.menuChatsFmt, (unsigned)_store->getConversationCount());
     }
-    snprintf(badges[2], sizeof(badges[2]), "TX AHORA");
+    snprintf(badges[2], sizeof(badges[2]), "%s", tr.menuTxNow);
     bool loraAsleepNotice = (!_state->loraEnabled && _state->transportMode != TransportMode::WIFI_IS);
     if (loraAsleepNotice) {
-        snprintf(badges[3], sizeof(badges[3]), "LORA SLEEP");
+        snprintf(badges[3], sizeof(badges[3]), "%s", tr.loraSleepBadge);
     } else {
         snprintf(badges[3], sizeof(badges[3]), "%s",
                  _state->transportMode == TransportMode::LORA_ONLY ? "RF" :
                  _state->transportMode == TransportMode::RF_WIFI_MAP ? "HYB RF" :
                  _state->transportMode == TransportMode::WIFI_IS ? "IS" : "HYB");
     }
-    snprintf(badges[4], sizeof(badges[4]), _state->sosActive ? "ACTIVO" : "APRS SOS");
+    snprintf(badges[4], sizeof(badges[4]), _state->sosActive ? tr.menuActive : "APRS SOS");
     snprintf(badges[5], sizeof(badges[5]), "DEBUG");
 
     for (int i = 0; i < 6; i++) {
@@ -176,10 +175,11 @@ void UIManager::drawMenuView(TFT_eSprite& gfx) {
         drawSosConfirmModal(gfx);
     }
 
-    drawBottomButtons(gfx, "APAGAR", "TX", "ATRAS", TFT_RED);
+    drawBottomButtons(gfx, tr.btnSleep, "TX", tr.btnBack, TFT_RED);
 }
 
 void UIManager::drawStationListView(TFT_eSprite& gfx) {
+    const UiStrings& tr = uiStr(_state->uiLang);
     const char* fltName = getStationFilterLongName();
     size_t filteredCount = getFilteredStationCount();
     if (filteredCount == 0) {
@@ -191,7 +191,7 @@ void UIManager::drawStationListView(TFT_eSprite& gfx) {
     gfx.setTextSize(1);
     gfx.setTextColor(TFT_CYAN, TFT_BLACK);
     gfx.setCursor(6, 27);
-    gfx.printf("LISTA [%s: %d] - Click TB: Opciones", fltName, (int)filteredCount);
+    gfx.printf(tr.listHdrFmt, fltName, (int)filteredCount);
 
     if (filteredCount == 0) {
         gfx.fillRoundRect(16, 78, 288, 76, 6, 0x10A2);
@@ -200,11 +200,11 @@ void UIManager::drawStationListView(TFT_eSprite& gfx) {
         gfx.setTextSize(2);
         gfx.setTextColor(TFT_YELLOW, 0x10A2);
         char emptyTitle[32];
-        snprintf(emptyTitle, sizeof(emptyTitle), "Sin est. [%s]", getStationFilterShortName());
+        snprintf(emptyTitle, sizeof(emptyTitle), tr.noEstFmt, getStationFilterShortName());
         gfx.drawString(emptyTitle, 160, 106);
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_LIGHTGREY, 0x10A2);
-        gfx.drawString("TB Izq/Der, FILTRO o tecla F para cambiar", 160, 132);
+        gfx.drawString(tr.listEmptyHint, 160, 132);
         gfx.setTextDatum(TL_DATUM);
     }
 
@@ -260,12 +260,12 @@ void UIManager::drawStationListView(TFT_eSprite& gfx) {
         gfx.setTextSize(1);
         gfx.setTextColor(st.comment[0] ? TFT_LIGHTGREY : TFT_DARKGREY, bg);
         gfx.setCursor(8, y + 20);
-        gfx.printf("%.49s", st.comment[0] ? st.comment : "Sin comentario");
+        gfx.printf("%.49s", st.comment[0] ? st.comment : tr.noComment);
     }
 
     if (_stationActionModal) {
         drawStationActionModal(gfx);
     }
 
-    drawBottomButtons(gfx, "FILTRO", "---", _stationActionModal ? "CERRAR" : "ATRAS", 0x2965);
+    drawBottomButtons(gfx, tr.btnFilter, "---", _stationActionModal ? tr.btnClose : tr.btnBack, 0x2965);
 }

@@ -10,7 +10,7 @@ void UIManager::recordQsoStartTime() {
 
     if (_audio) _audio->play(TonePattern::TX_CLICK);
     char toast[36];
-    snprintf(toast, sizeof(toast), "QSO inicio: %s UTC", _state->qsoStartUtc);
+    snprintf(toast, sizeof(toast), uiStr(_state->uiLang).qsoStartFmt, _state->qsoStartUtc);
     showToast(toast);
 }
 
@@ -18,10 +18,11 @@ void UIManager::clearQsoStartTime() {
     _state->qsoActive = false;
     _state->qsoStartUtc[0] = '\0';
     _state->qsoStartLocal[0] = '\0';
-    showToast("Hora QSO borrada");
+    showToast(uiStr(_state->uiLang).qsoCleared);
 }
 
 void UIManager::drawFixedShackArea(TFT_eSprite& gfx) {
+    const UiStrings& tr = uiStr(_state->uiLang);
     gfx.setTextSize(2);
     gfx.setTextColor(TFT_YELLOW, TFT_BLACK);
     gfx.setCursor(6, 26);
@@ -36,14 +37,14 @@ void UIManager::drawFixedShackArea(TFT_eSprite& gfx) {
         gfx.setTextDatum(MC_DATUM);
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_WHITE, TFT_RED);
-        gfx.drawString("SOS ACTIVO (TX 60s) - TOCAR PARA CANCELAR", 160, 55);
+        gfx.drawString(tr.sosActiveBanner, 160, 55);
         gfx.setTextDatum(TL_DATUM);
     } else if (_config->isUnconfiguredCallsign(*_state)) {
         gfx.fillRoundRect(4, 45, 312, 18, 4, TFT_MAROON);
         gfx.setTextDatum(MC_DATUM);
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_YELLOW, TFT_MAROON);
-        gfx.drawString("CONFIGURA TU INDICATIVO EN MENU -> CONFIG", 160, 54);
+        gfx.drawString(tr.cfgCallBanner, 160, 54);
         gfx.setTextDatum(TL_DATUM);
     } else if (_state->qsoActive) {
         gfx.fillRoundRect(4, 45, 312, 18, 4, TFT_NAVY);
@@ -51,17 +52,17 @@ void UIManager::drawFixedShackArea(TFT_eSprite& gfx) {
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_WHITE, TFT_NAVY);
         gfx.setCursor(10, 50);
-        gfx.printf("QSO INICIO: %s UTC (%s L)", _state->qsoStartUtc, _state->qsoStartLocal);
+        gfx.printf(tr.qsoBannerFmt, _state->qsoStartUtc, _state->qsoStartLocal);
         gfx.setTextDatum(MR_DATUM);
         gfx.setTextColor(TFT_YELLOW, TFT_NAVY);
-        gfx.drawString("[BORRAR]", 310, 54);
+        gfx.drawString(tr.qsoDelBtn, 310, 54);
         gfx.setTextDatum(TL_DATUM);
     } else {
         gfx.drawRoundRect(4, 45, 312, 18, 4, 0x2965);
         gfx.setTextDatum(MC_DATUM);
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-        gfx.drawString("Tocar hora superior para registrar inicio QSO", 160, 54);
+        gfx.drawString(tr.qsoHint, 160, 54);
         gfx.setTextDatum(TL_DATUM);
     }
 
@@ -74,7 +75,7 @@ void UIManager::drawFixedShackArea(TFT_eSprite& gfx) {
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_CYAN, 0x10A2);
         gfx.setCursor(10, 72);
-        gfx.printf("CLIMA WX: %s (%s) [%s]",
+        gfx.printf(tr.wxHdrFmt,
                    _state->localWx.callsign,
                    distStr,
                    _state->localWx.viaInternet ? "IS" : "RF");
@@ -92,33 +93,34 @@ void UIManager::drawFixedShackArea(TFT_eSprite& gfx) {
         gfx.setTextColor(TFT_LIGHTGREY, 0x10A2);
         gfx.setCursor(102, 87);
         if (_state->localWx.hasHumidity && _state->localWx.hasPressure) {
-            gfx.printf("HR: %u%%  |  Pres: %.0f hPa", _state->localWx.humidityPct, _state->localWx.pressureHpa);
+            gfx.printf(tr.wxRhPresFmt, _state->localWx.humidityPct, _state->localWx.pressureHpa);
         } else if (_state->localWx.hasPressure) {
-            gfx.printf("Presion: %.0f hPa", _state->localWx.pressureHpa);
+            gfx.printf(tr.wxPresFmt, _state->localWx.pressureHpa);
         } else if (_state->localWx.hasHumidity) {
-            gfx.printf("Humedad: %u%%", _state->localWx.humidityPct);
+            gfx.printf(tr.wxHumFmt, _state->localWx.humidityPct);
         }
 
         gfx.setCursor(102, 102);
         if (_state->localWx.hasWind) {
-            gfx.printf("Viento: %.0f km/h %s",
+            gfx.printf(tr.wxWindFmt,
                        _state->localWx.windKmh,
                        headingToCardinal(_state->localWx.windDirDeg));
         } else {
-            gfx.print("Viento: sin dato");
+            gfx.print(tr.wxNoWind);
         }
     } else {
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_CYAN, 0x10A2);
         gfx.setCursor(10, 74);
-        gfx.print("CLIMA LOCAL APRS (WX)");
+        gfx.print(tr.wxLocalTitle);
         gfx.setTextColor(TFT_SILVER, 0x10A2);
         gfx.setCursor(10, 92);
-        gfx.print("Esperando baliza meteorologica cercana...");
+        gfx.print(tr.wxWaiting);
     }
 }
 
 void UIManager::drawMainTrackerView(TFT_eSprite& gfx) {
+    const UiStrings& tr = uiStr(_state->uiLang);
     if (_state->operatingMode == OperatingMode::FIXED) {
         drawFixedShackArea(gfx);
     } else {
@@ -134,17 +136,17 @@ void UIManager::drawMainTrackerView(TFT_eSprite& gfx) {
             gfx.setTextDatum(MC_DATUM);
             gfx.setTextSize(1);
             gfx.setTextColor(TFT_WHITE, TFT_RED);
-            gfx.drawString("SOS ACTIVO (TX 60s) - TOCAR PARA CANCELAR", 160, 55);
+            gfx.drawString(tr.sosActiveBanner, 160, 55);
             gfx.setTextDatum(TL_DATUM);
         } else if (_config->isUnconfiguredCallsign(*_state)) {
             gfx.fillRoundRect(4, 46, 210, 32, 4, TFT_MAROON);
             gfx.setTextSize(1);
             gfx.setTextColor(TFT_YELLOW, TFT_MAROON);
             gfx.setCursor(10, 51);
-            gfx.print("SIN INDICATIVO (N0CALL)");
+            gfx.print(tr.noCallTitle);
             gfx.setTextColor(TFT_WHITE, TFT_MAROON);
             gfx.setCursor(10, 64);
-            gfx.print("Configura en Menu -> Config");
+            gfx.print(tr.noCallSub);
         } else {
             gfx.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
             gfx.setCursor(6, 45);
@@ -157,11 +159,11 @@ void UIManager::drawMainTrackerView(TFT_eSprite& gfx) {
         gfx.setCursor(6, 82);
         gfx.printf("ALT: %.0fm", _state->altitudeM);
 
-        const char* srcTag = "SIN POS";
+        const char* srcTag = tr.posNoPos;
         uint16_t srcCol = TFT_RED;
         if (_state->posSource == PositionSource::GPS_LIVE) { srcTag = "GPS"; srcCol = TFT_GREEN; }
-        else if (_state->posSource == PositionSource::GPS_LAST) { srcTag = "ULT-GPS"; srcCol = TFT_YELLOW; }
-        else if (_state->posSource == PositionSource::MANUAL) { srcTag = "MANUAL"; srcCol = TFT_CYAN; }
+        else if (_state->posSource == PositionSource::GPS_LAST) { srcTag = tr.posLastGps; srcCol = TFT_YELLOW; }
+        else if (_state->posSource == PositionSource::MANUAL) { srcTag = tr.posManual; srcCol = TFT_CYAN; }
 
         gfx.setTextSize(1);
         gfx.setTextColor(srcCol, TFT_BLACK);
@@ -180,7 +182,7 @@ void UIManager::drawMainTrackerView(TFT_eSprite& gfx) {
             gfx.setTextSize(1);
             gfx.setTextColor(TFT_CYAN, TFT_BLACK);
             gfx.setCursor(6, 101);
-            gfx.printf("MODO:%s (%s)",
+            gfx.printf(tr.modeFmt,
                        getOperatingModeName(_state->operatingMode),
                        _state->smartBeaconing ? "SB" : "2m");
         }
@@ -208,7 +210,7 @@ void UIManager::drawMainTrackerView(TFT_eSprite& gfx) {
 
             gfx.fillRoundRect(204, 106, 104, 19, 4, 0x18E3);
             char hdgStr[20];
-            snprintf(hdgStr, sizeof(hdgStr), "RUMBO %03.0f %s",
+            snprintf(hdgStr, sizeof(hdgStr), tr.hdgFmt,
                      _state->lastValidHeading, headingToCardinal(_state->lastValidHeading));
             gfx.setTextColor(TFT_YELLOW, 0x18E3);
             gfx.drawString(hdgStr, 256, 115);
@@ -316,21 +318,21 @@ void UIManager::drawMainTrackerView(TFT_eSprite& gfx) {
         gfx.setTextSize(1);
         gfx.setTextColor(sel.comment[0] ? TFT_YELLOW : TFT_SILVER, 0x2965);
         gfx.setCursor(10, 164);
-        gfx.printf("%.49s", sel.comment[0] ? sel.comment : "Sin comentario en baliza");
+        gfx.printf("%.49s", sel.comment[0] ? sel.comment : tr.noCommentBcn);
     } else if (rawRxCount > 0 && fltActive) {
         gfx.setTextSize(2);
         gfx.setTextColor(TFT_YELLOW, 0x2965);
         gfx.setCursor(12, 146);
-        gfx.printf("Sin est. [%s]", getStationFilterShortName());
+        gfx.printf(tr.noEstFmt, getStationFilterShortName());
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_LIGHTGREY, 0x2965);
         gfx.setCursor(12, 165);
-        gfx.print("Toca la capsula F: o tecla F para cambiar");
+        gfx.print(tr.homeFilterHint);
     } else {
         gfx.setTextSize(2);
         gfx.setTextColor(TFT_SILVER, 0x2965);
         gfx.setCursor(12, 148);
-        gfx.print("Esperando paquetes...");
+        gfx.print(tr.waitingPackets);
     }
 
     gfx.drawFastHLine(10, 177, 300, 0x5AEB);
@@ -351,5 +353,5 @@ void UIManager::drawMainTrackerView(TFT_eSprite& gfx) {
         drawStationActionModal(gfx);
     }
 
-    drawBottomButtons(gfx, "MODO", "MAPA", _stationActionModal ? "CERRAR" : "MENU", 0x03E0);
+    drawBottomButtons(gfx, tr.btnMode, tr.btnMap, _stationActionModal ? tr.btnClose : tr.btnMenu, 0x03E0);
 }

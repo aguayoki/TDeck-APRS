@@ -1,0 +1,123 @@
+name: Field Test Report (EN)
+description: Report bugs, GPS jumps, RF/Wi-Fi issues, beacon behavior, UX, or resets on LilyGO T-Deck Plus.
+title: "[Field]: "
+labels:
+  - field-test
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing **TDeck-APRS**. Please fill in your setup and attach relevant logs so issues can be reproduced quickly.
+        > Double-check that screenshots or logs do not expose **Wi-Fi passwords** or your **Thunderforest API key**.
+
+  - type: input
+    id: fw_version
+    attributes:
+      label: Firmware version (FW)
+      description: "Exact version shown on the boot splash, Debug Log header, or `# FW=` line in SD logs."
+      placeholder: "v0.2.0-beta.4  or  0.2.0-dev.YYYYMMDD.g<hash>"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      multiple: true
+      options:
+        - LoRa Radio / CAD / Mic-E / Beacons
+        - GPS / GNSS / Speed / Position
+        - Messaging / Timestamps / APSPOT / Bots
+        - Wi-Fi / APRS-IS
+        - Offline Maps / MicroSD / Web Studio
+        - Battery / Power / USB
+        - UI / i18n (EN/ES) / Top Bar / Input
+        - Unexpected Reset / Crash
+    validations:
+      required: true
+
+  - type: dropdown
+    id: op_mode
+    attributes:
+      label: Operating mode
+      options:
+        - WALK
+        - BIKE
+        - DRIVE
+        - FIXED
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport_mode
+    attributes:
+      label: Transport mode
+      options:
+        - RF ONLY (LORA_ONLY)
+        - HYB RF / MAP (RF_WIFI_MAP)
+        - HYBRID (AUTO_HYBRID)
+        - APRS-IS (WIFI_IS)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: position_mode
+    attributes:
+      label: Position mode
+      options:
+        - AUTO_PRIO (A)
+        - MANUAL_FIXED (M)
+        - LAST_GPS (L)
+    validations:
+      required: true
+
+  - type: input
+    id: ui_beacon
+    attributes:
+      label: Language & beacon config (if relevant)
+      description: "UI language (EN/ES), RF Cmt Every N (1/2/3), and disabled beacon fields (CS/Alt/Tag/Bat)."
+      placeholder: "EN, Every 3, all fields ON"
+    validations:
+      required: false
+
+  - type: input
+    id: power_hw
+    attributes:
+      label: Power & hardware
+      description: "Battery (mV / %) or USB-C (top bar shows USB), GPS baud (9600 / 38400 / Auto), MicroSD status."
+      placeholder: "e.g. Battery 3980 mV (88%), GPS 38400 bps (Auto), MicroSD OK"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description & steps to reproduce
+      description: What you were doing (indoor/outdoor, moving/stationary), what happened, and what you expected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs / traces
+      description: |
+        Paste an excerpt or drag files directly:
+        - Serial capture (`115200 bps`)
+        - `/debug/auto_XXXX.log` or `/debug/dbg_XXXX.txt`
+        - `/debug/crash_last.txt` (if reset occurred)
+        - `aprs.fi` frames or `/screenshots/scr_XXXX.bmp`
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submit check
+      options:
+        - label: I confirmed no Wi-Fi passwords or API keys appear in the text or attachments.
+          required: true
+        - label: I attached the serial / `/debug/` log if applicable.
+          required: false

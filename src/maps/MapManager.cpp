@@ -115,7 +115,7 @@ bool MapManager::loadLayersConfig(bool sdMounted) {
     _modeLayers[3] = MapLayer::OSM;          // FIXED -> osm
 
     if (!sdMounted || !_spiMutex) {
-        DebugLog::log(DebugCat::SYS, true, "Capas: SD OFF (def 3)");
+        DebugLog::log(DebugCat::SYS, false, "Capas: sin SD (def 3)");
         return false;
     }
 
@@ -444,7 +444,7 @@ static bool fetchSinglePngUrl(const char* url, uint16_t* decodeBuf, const char* 
     http.useHTTP10(true);
     http.setReuse(false);
     http.setTimeout(6000);
-    http.setUserAgent("CA3EAP-T-Deck/2.0 (Amateur Radio APRS Tracker; 3eap.cl)");
+    http.setUserAgent("TDeck-APRS/2.0 (Amateur Radio APRS Tracker; github.com/aguayoki/TDeck-APRS)");
 
     if (!http.begin(client, url)) {
         client.stop();
@@ -657,7 +657,7 @@ bool MapManager::prefetchTileToSd(MapLayer layer, uint8_t zoom, int tileX, int t
 
     if (layer == MapLayer::OSM && isOsmBlockedTile565(_decodeBuffer)) {
         DebugLog::logf(DebugCat::SYS, true, "Map OSM 403 img %s", tag);
-        s_failCache[s_failIdx] = {layer, zoom, tileX, tileY, millis() + 600000UL};
+        s_failCache[s_failIdx] = {layer, zoom, tileX, tileY, (uint32_t)(millis() + 600000UL)};
         s_failIdx = (s_failIdx + 1) & 7;
         return false;
     }

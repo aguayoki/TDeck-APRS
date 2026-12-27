@@ -126,44 +126,90 @@ static bool probeTouchController(uint32_t now) {
 }
 
 static const char* getBeaconFailReason(const SystemState* st) {
-    if (!st->hasValidPosition) return "Sin ubicacion valida";
-    if ((st->transportMode == TransportMode::LORA_ONLY || st->transportMode == TransportMode::RF_WIFI_MAP) && !st->loraEnabled) {
-        return "LoRa en SLEEP";
-    }
-    if (st->transportMode == TransportMode::WIFI_IS && !st->aprsIsConnected) {
-        return "APRS-IS desconectado";
-    }
-    if (!st->loraEnabled && !st->aprsIsConnected) {
-        return "LoRa SLEEP e IS OFF";
-    }
-    return "Fallo TX (ver Debug log)";
+    const UiStrings& tr = uiStr(st ? st->uiLang : 1);
+    if (!st->hasValidPosition) return tr.failNoPos;
+    if ((st->transportMode == TransportMode::LORA_ONLY || st->transportMode == TransportMode::RF_WIFI_MAP) && !st->loraEnabled) return tr.failLoraSleep;
+    if (st->transportMode == TransportMode::WIFI_IS && !st->aprsIsConnected) return tr.failIsDown;
+    if (!st->loraEnabled && !st->aprsIsConnected) return tr.failBothDown;
+    return tr.failTxGeneric;
 }
 
 static const char* getManualBeaconOkToast(const SystemState* st) {
-    if (!st || (st->posSource == PositionSource::GPS_LIVE && st->gpsValid)) {
-        return "Baliza TX enviada";
-    }
-    return (st->posSource == PositionSource::MANUAL)
-               ? "Baliza TX (MANUAL)"
-               : "Baliza TX (ULT.GPS)";
+    const UiStrings& tr = uiStr(st ? st->uiLang : 1);
+    if (!st || (st->posSource == PositionSource::GPS_LIVE && st->gpsValid)) return tr.bcnSent;
+    return (st->posSource == PositionSource::MANUAL) ? tr.bcnSentMan : tr.bcnSentLgps;
 }
 
 void UIManager::toggleGpsManualMode() {
     if (_state->positionMode == PositionMode::MANUAL_FIXED) {
         _state->positionMode = PositionMode::AUTO_PRIO;
         _config->save(*_state);
-        showToast("Pos: AUTO (GPS)");
+        showToast(uiStr(_state->uiLang).toastPosAuto);
         _needsFullRedraw = true;
         return;
     }
     if (fabs(_state->manualLat) <= 0.001 && fabs(_state->manualLon) <= 0.001) {
-        showToast("Fija ubicacion manual primero");
+        showToast(uiStr(_state->uiLang).toastSetManualFirst);
         return;
     }
     _state->positionMode = PositionMode::MANUAL_FIXED;
     _config->save(*_state);
-    showToast("Pos: MANUAL FIJA");
+    showToast(uiStr(_state->uiLang).toastPosManual);
     _needsFullRedraw = true;
+}
+
+void UIManager::activateNewChatItem(int itemIdx) {
+    _newChatModal = false;
+    if (itemIdx >= 0 && itemIdx < kQuickBotCount) {
+        selectChatPeer(kQuickBots[itemIdx]);
+        _currentView = ActiveView::MESSAGING;
+    } else if (itemIdx == kCa2rxuPresetIdx || itemIdx == kCa3eapPresetIdx) {
+        const char* botCall = (itemIdx == kCa2rxuPresetIdx) ? "CA2RXU-15" : "CA3EAP-12";
+        selectChatPeer(botCall);
+        _composeText = "?";
+        _composeCursor = 1;
+        _currentView = ActiveView::MESSAGING;
+        char toast[36];
+        snprintf(toast, sizeof(toast), uiStr(_state->uiLang).presetBotHelpToastFmt, botCall);
+        showToast(toast);
+    } else if (itemIdx == kAprsThursdayPresetIdx) {
+        selectChatPeer("ANSRVR");
+        _composeText = "CQ HOTG de ";
+        _composeText += _state->activeCallsign;
+        _composeText += " 73!";
+        _composeCursor = _composeText.length();
+        _currentView = ActiveView::MESSAGING;
+        showToast(uiStr(_state->uiLang).presetHotgToast);
+    } else if (itemIdx == kApSpotPresetIdx) {
+        selectChatPeer("APSPOT");
+        _composeText = "! POTA REF 146.520 FM";
+        _composeCursor = 10; // Justo tras "REF" para editar con Backspace x3
+        _currentView = ActiveView::MESSAGING;
+        showToast(uiStr(_state->uiLang).presetApSpotToast);
+    } else if (itemIdx == kNewChatCustomIdx) {
+        startEditingPeer();
+    }
+}
+
+void UIManager::moveSettingCursorVertical(int dir) {
+    size_t curLen = _settingEditBuf.length();
+    if (curLen <= kComposeSize2MaxChars) return;
+    size_t outStart[2], outEnd[2];
+    int lines = computeComposeSpans(_settingEditBuf, kComposeCharsPerLine, outStart, outEnd);
+    if (lines < 2) return;
+    size_t cCur = (_settingEditCursor <= curLen) ? _settingEditCursor : curLen;
+    bool isSpaceBreak = (outStart[1] > outEnd[0]);
+    size_t curRow = (isSpaceBreak ? (cCur <= outEnd[0]) : (cCur < outEnd[0])) ? 0U : 1U;
+    size_t curCol = (curRow == 0U)
+                        ? (cCur - outStart[0])
+                        : ((cCur >= outStart[1]) ? (cCur - outStart[1]) : 0U);
+    if (dir < 0 && curRow == 1U) {
+        size_t row0Len = outEnd[0] - outStart[0];
+        _settingEditCursor = outStart[0] + min(curCol, row0Len);
+    } else if (dir > 0 && curRow == 0U) {
+        size_t row1Len = outEnd[1] - outStart[1];
+        _settingEditCursor = outStart[1] + min(curCol, row1Len);
+    }
 }
 
 void UIManager::pollKeyboard() {
@@ -193,7 +239,7 @@ void UIManager::pollKeyboard() {
             if (_state->deviceLocked) {
                 if (now - lastLockNoticeMs > 2000) {
                     lastLockNoticeMs = now;
-                    showToast("Bloqueado: clic TB 1.5s");
+                    showToast(uiStr(_state->uiLang).lockedToast);
                 }
                 return;
             }
@@ -205,43 +251,59 @@ void UIManager::pollKeyboard() {
 
 void UIManager::handleCharInput(char c) {
     if (!_debugViewActive && _currentView == ActiveView::SETTINGS && _editingSetting) {
+        static uint32_t lastSettingLimitToastMs = 0;
         bool isFreqRow = (_settingsRow == SET_LORA_CUSTOM_FREQ);
         bool isNumericRow = (_settingsRow >= SET_MAN_LAT && _settingsRow <= SET_MAN_ALT);
-        size_t maxLen = (_settingsRow == SET_CALLSIGN) ? 9 :
-                        (_settingsRow == SET_MAN_GRID ? 6 :
-                        (_settingsRow == SET_COMMENT ? 42 :
-                        (_settingsRow == SET_MAP_API_KEY ? 46 :
-                        (isFreqRow ? 7 : (isNumericRow ? 11 : 32)))));
+        size_t maxLen = getEditableTextMaxLen(_settingsRow);
+        if (_settingEditCursor > _settingEditBuf.length()) _settingEditCursor = _settingEditBuf.length();
 
         if (c == 0x1B) {
+            lastSettingLimitToastMs = 0;
             _editingSetting = false;
+            _settingEditCursor = 0;
             _needsFullRedraw = true;
         } else if (c == '\r' || c == '\n') {
+            lastSettingLimitToastMs = 0;
             commitEditingSetting();
         } else if (c == '\b' || c == 0x7F) {
-            if (_settingEditBuf.length() > 0) {
-                _settingEditBuf.remove(_settingEditBuf.length() - 1);
+            lastSettingLimitToastMs = 0;
+            if (_settingEditCursor > 0) {
+                _settingEditBuf.remove((unsigned int)(_settingEditCursor - 1), 1);
+                _settingEditCursor--;
                 _needsFullRedraw = true;
             }
-        } else if (isFreqRow) {
-            if (((c >= '0' && c <= '9') || c == '.') && _settingEditBuf.length() < maxLen) {
-                _settingEditBuf += c;
-                _needsFullRedraw = true;
+        } else {
+            bool allowed = false;
+            char insChar = c;
+            if (isFreqRow) {
+                allowed = ((c >= '0' && c <= '9') || c == '.');
+            } else if (isNumericRow) {
+                allowed = ((c >= '0' && c <= '9') || c == '-' || c == '.');
+            } else if (_settingsRow == SET_CALLSIGN) {
+                allowed = ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                           (c >= '0' && c <= '9') || c == '-');
+                insChar = (char)toupper((unsigned char)c);
+            } else {
+                allowed = (c >= 32 && c <= 126);
             }
-        } else if (isNumericRow) {
-            if (((c >= '0' && c <= '9') || c == '-' || c == '.') && _settingEditBuf.length() < maxLen) {
-                _settingEditBuf += c;
-                _needsFullRedraw = true;
+            if (allowed) {
+                if (_settingEditBuf.length() < maxLen) {
+                    char ins[2] = { insChar, '\0' };
+                    _settingEditBuf = _settingEditBuf.substring(0, (unsigned int)_settingEditCursor) +
+                                      ins +
+                                      _settingEditBuf.substring((unsigned int)_settingEditCursor);
+                    _settingEditCursor++;
+                    _needsFullRedraw = true;
+                } else {
+                    uint32_t now = millis();
+                    if (lastSettingLimitToastMs == 0 || (now - lastSettingLimitToastMs >= 1500UL)) {
+                        lastSettingLimitToastMs = (now == 0) ? 1UL : now;
+                        char limMsg[36];
+                        snprintf(limMsg, sizeof(limMsg), uiStr(_state->uiLang).setEditLimitFmt, (unsigned)maxLen);
+                        showToast(limMsg);
+                    }
+                }
             }
-        } else if (_settingsRow == SET_CALLSIGN) {
-            if (((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                 (c >= '0' && c <= '9') || c == '-') && _settingEditBuf.length() < maxLen) {
-                _settingEditBuf += (char)toupper(c);
-                _needsFullRedraw = true;
-            }
-        } else if (c >= 32 && c <= 126 && _settingEditBuf.length() < maxLen) {
-            _settingEditBuf += c;
-            _needsFullRedraw = true;
         }
         return;
     }
@@ -290,14 +352,14 @@ void UIManager::handleCharInput(char c) {
             _currentView = ActiveView::MENU_SCREEN;
         } else if (c == ' ') {
             _debugPaused = !_debugPaused;
-            showToast(_debugPaused ? "Debug PAUSADO" : "Debug EN VIVO");
+            showToast(_debugPaused ? uiStr(_state->uiLang).dbgPausedToast : uiStr(_state->uiLang).dbgLiveToast);
         } else if (upChar == 'F' || c == '\t') {
             _debugFilter = (DebugFilter)(((int)_debugFilter + 1) % 5);
             _debugScrollOffset = 0;
         } else if (upChar == 'C') {
             DebugLog::clear();
             _debugScrollOffset = 0;
-            showToast("Log RF limpiado");
+            showToast(uiStr(_state->uiLang).dbgCleared);
         } else if (upChar == 'S') {
             saveDebugLogToSd();
         } else if (upChar == 'P') {
@@ -374,7 +436,7 @@ void UIManager::handleCharInput(char c) {
                 if (lastLimitToastMs == 0 || (now - lastLimitToastMs >= 1500UL)) {
                     lastLimitToastMs = (now == 0) ? 1UL : now;
                     char limMsg[36];
-                    snprintf(limMsg, sizeof(limMsg), "Limite: %u car. (Enter=TX)",
+                    snprintf(limMsg, sizeof(limMsg), uiStr(_state->uiLang).msgLimitFmt,
                              (unsigned)kMaxChatMsgLen);
                     showToast(limMsg);
                 }
@@ -405,7 +467,7 @@ void UIManager::handleCharInput(char c) {
             _mapPanX = 0;
             _mapPanY = 0;
             _selectedMapCallsign[0] = '\0';
-            showToast("Mapa centrado en ubicacion");
+            showToast(uiStr(_state->uiLang).mapCentered);
             return;
         }
     }
@@ -418,6 +480,7 @@ void UIManager::handleCharInput(char c) {
             _sosConfirmModal = false;
             _wifiScanModal = false;
             _editingSetting = false;
+            _settingEditCursor = 0;
             _editingSelector = false;
             _needsFullRedraw = true;
             break;
@@ -427,12 +490,14 @@ void UIManager::handleCharInput(char c) {
             _selectedStationIdx = 0;
             _stationActionModal = false;
             _editingSetting = false;
+            _settingEditCursor = 0;
             _editingSelector = false;
             _needsFullRedraw = true;
             break;
         case '3':
         case 'C':
             _editingSetting = false;
+            _settingEditCursor = 0;
             _editingSelector = false;
             openChatInbox();
             break;
@@ -441,6 +506,7 @@ void UIManager::handleCharInput(char c) {
             _currentView = ActiveView::TACTICAL_MAP;
             _selectedMapCallsign[0] = '\0';
             _editingSetting = false;
+            _settingEditCursor = 0;
             _editingSelector = false;
             _needsFullRedraw = true;
             break;
@@ -448,6 +514,7 @@ void UIManager::handleCharInput(char c) {
         case 'S':
             _currentView = ActiveView::MENU_SCREEN;
             _editingSetting = false;
+            _settingEditCursor = 0;
             _editingSelector = false;
             _sosConfirmModal = false;
             _wifiScanModal = false;
@@ -455,6 +522,7 @@ void UIManager::handleCharInput(char c) {
             break;
         case 'D':
             _editingSetting = false;
+            _settingEditCursor = 0;
             _editingSelector = false;
             openDebugView();
             break;
@@ -464,7 +532,7 @@ void UIManager::handleCharInput(char c) {
                 _currentView == ActiveView::TACTICAL_MAP) {
                 cycleStationFilter(1);
                 char fltToast[32];
-                snprintf(fltToast, sizeof(fltToast), "Filtro: %s", getStationFilterLongName());
+                snprintf(fltToast, sizeof(fltToast), uiStr(_state->uiLang).toastFilterFmt, getStationFilterLongName());
                 showToast(fltToast);
                 _needsFullRedraw = true;
             }
@@ -478,21 +546,25 @@ void UIManager::handleCharInput(char c) {
         case 'X':
             if (_state->hasTarget) {
                 clearNavigationTarget();
-                showToast("Target cancelado");
+                showToast(uiStr(_state->uiLang).tgtCleared);
             }
             break;
         case 'Z':
             sleepScreenNow();
             break;
         case 'T':
+            { uint32_t nowB = millis();
             if (_config->isUnconfiguredCallsign(*_state)) {
-                showToast("Configura tu indicativo primero");
+                showToast(uiStr(_state->uiLang).cfgCallFirst);
+            } else if (_lastManualBeaconMs != 0 && (nowB - _lastManualBeaconMs < 2000UL)) {
+                showToast(uiStr(_state->uiLang).bcnCooldown);
             } else if (_transport->sendPositionBeacon()) {
+                _lastManualBeaconMs = (nowB == 0) ? 1UL : nowB;
                 if (_audio) _audio->play(TonePattern::TX_CLICK);
                 showToast(getManualBeaconOkToast(_state));
             } else {
                 showToast(getBeaconFailReason(_state));
-            }
+            } }
             break;
         case 'G':
             toggleGpsManualMode();
@@ -542,7 +614,7 @@ void UIManager::pollTrackball() {
             registerActivity();
             _state->deviceLocked = !_state->deviceLocked;
             if (_audio) _audio->play(TonePattern::TX_CLICK);
-            showToast(_state->deviceLocked ? "BLOQUEADO (TB 1.5s)" : "DESBLOQUEADO");
+            showToast(_state->deviceLocked ? uiStr(_state->uiLang).lockedBtn : uiStr(_state->uiLang).unlockedBtn);
             _needsFullRedraw = true;
         }
     }
@@ -577,7 +649,7 @@ void UIManager::pollTrackball() {
             _prevTbLeft = left; _prevTbRight = right;
             if (now - lastLockNoticeMs > 2000) {
                 lastLockNoticeMs = now;
-                showToast("Bloqueado: clic TB 1.5s");
+                showToast(uiStr(_state->uiLang).lockedToast);
             }
         }
         _prevTbClick = click;
@@ -587,7 +659,8 @@ void UIManager::pollTrackball() {
     bool editingTextCursor = !_debugViewActive && !_sosConfirmModal && !_stationActionModal &&
                              !_wifiScanModal && !_newChatModal &&
                              (((_currentView == ActiveView::MESSAGING || _currentView == ActiveView::CHAT_INBOX) && _editingPeer) ||
-                              (_currentView == ActiveView::MESSAGING && !_editingPeer));
+                              (_currentView == ActiveView::MESSAGING && !_editingPeer) ||
+                              (_currentView == ActiveView::SETTINGS && _editingSetting));
     uint32_t horizGapMs = editingTextCursor ? 75UL : 130UL;
 
     if (left != _prevTbLeft) {
@@ -640,7 +713,12 @@ void UIManager::pollTrackball() {
                         _selectedMapCallsign[0] = '\0';
                         break;
                     case ActiveView::SETTINGS:
-                        if (_editingSelector) cycleSettingValue(-1);
+                        if (_editingSetting) {
+                            if (_settingEditCursor > _settingEditBuf.length()) _settingEditCursor = _settingEditBuf.length();
+                            if (_settingEditCursor > 0) _settingEditCursor--;
+                        } else if (_editingSelector) {
+                            cycleSettingValue(-1);
+                        }
                         break;
                     default: break;
                 }
@@ -696,7 +774,12 @@ void UIManager::pollTrackball() {
                         _selectedMapCallsign[0] = '\0';
                         break;
                     case ActiveView::SETTINGS:
-                        if (_editingSelector) cycleSettingValue(1);
+                        if (_editingSetting) {
+                            if (_settingEditCursor > _settingEditBuf.length()) _settingEditCursor = _settingEditBuf.length();
+                            if (_settingEditCursor < _settingEditBuf.length()) _settingEditCursor++;
+                        } else if (_editingSelector) {
+                            cycleSettingValue(1);
+                        }
                         break;
                     default: break;
                 }
@@ -747,7 +830,8 @@ void UIManager::pollTrackball() {
                         _selectedMapCallsign[0] = '\0';
                         break;
                     case ActiveView::SETTINGS:
-                        if (!_editingSetting && !_editingSelector && _settingsRow > 0) _settingsRow--;
+                        if (_editingSetting) moveSettingCursorVertical(-1);
+                        else if (!_editingSelector && _settingsRow > 0) _settingsRow--;
                         break;
                     default: break;
                 }
@@ -801,7 +885,8 @@ void UIManager::pollTrackball() {
                         _selectedMapCallsign[0] = '\0';
                         break;
                     case ActiveView::SETTINGS:
-                        if (!_editingSetting && !_editingSelector && _settingsRow < (SET_TOTAL_COUNT - 1)) _settingsRow++;
+                        if (_editingSetting) moveSettingCursorVertical(1);
+                        else if (!_editingSelector && _settingsRow < (SET_TOTAL_COUNT - 1)) _settingsRow++;
                         break;
                     default: break;
                 }
@@ -822,7 +907,7 @@ void UIManager::pollTrackball() {
             registerActivity();
             if (_debugViewActive) {
                 _debugPaused = !_debugPaused;
-                showToast(_debugPaused ? "Debug PAUSADO" : "Debug EN VIVO");
+                showToast(_debugPaused ? uiStr(_state->uiLang).dbgPausedToast : uiStr(_state->uiLang).dbgLiveToast);
             } else if (_sosConfirmModal) {
                 if (_sosConfirmOption == 1) activateSosMode();
                 else _sosConfirmModal = false;
@@ -838,27 +923,7 @@ void UIManager::pollTrackball() {
                     startEditingSetting();
                 }
             } else if (_newChatModal) {
-                _newChatModal = false;
-                if (_newChatBotIdx < kQuickBotCount) {
-                    selectChatPeer(kQuickBots[_newChatBotIdx]);
-                    _currentView = ActiveView::MESSAGING;
-                } else if (_newChatBotIdx == kAprsThursdayPresetIdx) {
-                    selectChatPeer("ANSRVR");
-                    _composeText = "CQ HOTG de ";
-                    _composeText += _state->activeCallsign;
-                    _composeText += " 73!";
-                    _composeCursor = _composeText.length();
-                    _currentView = ActiveView::MESSAGING;
-                    showToast("Preset HOTG listo (Enter=TX)");
-                } else if (_newChatBotIdx == kApSpotPresetIdx) {
-                    selectChatPeer("APSPOT");
-                    _composeText = "! POTA REF 146.520 FM";
-                    _composeCursor = 10; // Justo tras "REF" para editar con Backspace x3
-                    _currentView = ActiveView::MESSAGING;
-                    showToast("APSPOT listo (Edita REF/QRG)");
-                } else {
-                    startEditingPeer();
-                }
+                activateNewChatItem(_newChatBotIdx);
             } else {
                 switch (_currentView) {
                     case ActiveView::MAIN_TRACKER: {
@@ -872,19 +937,24 @@ void UIManager::pollTrackball() {
                         if (_menuRow == 0) { _currentView = ActiveView::STATION_LIST; _stationActionModal = false; }
                         else if (_menuRow == 1) { openChatInbox(); }
                         else if (_menuRow == 2) {
+                            { uint32_t nowB = millis();
                             if (_config->isUnconfiguredCallsign(*_state)) {
-                                showToast("Configura tu indicativo primero");
+                                showToast(uiStr(_state->uiLang).cfgCallFirst);
+                            } else if (_lastManualBeaconMs != 0 && (nowB - _lastManualBeaconMs < 2000UL)) {
+                                showToast(uiStr(_state->uiLang).bcnCooldown);
                             } else if (_transport->sendPositionBeacon()) {
+                                _lastManualBeaconMs = (nowB == 0) ? 1UL : nowB;
                                 if (_audio) _audio->play(TonePattern::TX_CLICK);
                                 showToast(getManualBeaconOkToast(_state));
                             } else {
                                 showToast(getBeaconFailReason(_state));
-                            }
+                            } }
                         }
                         else if (_menuRow == 3) {
                             _currentView = ActiveView::SETTINGS;
                             _settingsRow = 0;
                             _editingSetting = false;
+                            _settingEditCursor = 0;
                             _editingSelector = false;
                         }
                         else if (_menuRow == 4) {
@@ -927,7 +997,7 @@ void UIManager::pollTrackball() {
                         _mapPanX = 0;
                         _mapPanY = 0;
                         _selectedMapCallsign[0] = '\0';
-                        showToast("Mapa centrado en ubicacion");
+                        showToast(uiStr(_state->uiLang).mapCentered);
                         break;
                     }
                     case ActiveView::SETTINGS: {
@@ -1029,7 +1099,7 @@ void UIManager::pollTouch() {
                 if (_state->deviceLocked) {
                     if (now - lastLockNoticeMs > 2000) {
                         lastLockNoticeMs = now;
-                        showToast("Bloqueado: clic TB 1.5s");
+                        showToast(uiStr(_state->uiLang).lockedToast);
                     }
                 } else {
                     registerActivity();
@@ -1046,12 +1116,14 @@ void UIManager::pollTouch() {
                             _newChatModal = false;
                             _editingPeer = false;
                             _editingSetting = false;
+                            _settingEditCursor = 0;
                             _editingSelector = false;
                             _currentView = ActiveView::MAIN_TRACKER;
                             _needsFullRedraw = true;
                         } else if (tx <= msgX + 36) {
                             _debugViewActive = false;
                             _editingSetting = false;
+                            _settingEditCursor = 0;
                             _editingSelector = false;
                             openChatInbox();
                         } else if (tx >= 134 && tx <= 186) {
@@ -1074,7 +1146,7 @@ void UIManager::pollTouch() {
                             } else if (tx >= 160 && tx <= 232) {
                                 DebugLog::clear();
                                 _debugScrollOffset = 0;
-                                showToast("Log RF limpiado");
+                                showToast(uiStr(_state->uiLang).dbgCleared);
                             } else if (tx >= 236 && tx <= 316) {
                                 saveDebugLogToSd();
                             }
@@ -1123,29 +1195,8 @@ void UIManager::pollTouch() {
                     } else if (_newChatModal) {
                         if (ty >= 44 && ty < 44 + kNewChatItemCount * 17 && tx >= 24 && tx <= 296) {
                             int r = (ty - 44) / 17;
-                            if (r >= 0 && r < kQuickBotCount) {
-                                _newChatModal = false;
-                                selectChatPeer(kQuickBots[r]);
-                                _currentView = ActiveView::MESSAGING;
-                            } else if (r == kAprsThursdayPresetIdx) {
-                                _newChatModal = false;
-                                selectChatPeer("ANSRVR");
-                                _composeText = "CQ HOTG de ";
-                                _composeText += _state->activeCallsign;
-                                _composeText += " 73!";
-                                _composeCursor = _composeText.length();
-                                _currentView = ActiveView::MESSAGING;
-                                showToast("Preset HOTG listo (Enter=TX)");
-                            } else if (r == kApSpotPresetIdx) {
-                                _newChatModal = false;
-                                selectChatPeer("APSPOT");
-                                _composeText = "! POTA REF 146.520 FM";
-                                _composeCursor = 10; // Justo tras "REF" para editar con Backspace x3
-                                _currentView = ActiveView::MESSAGING;
-                                showToast("APSPOT listo (Edita REF/QRG)");
-                            } else if (r == kNewChatCustomIdx) {
-                                _newChatModal = false;
-                                startEditingPeer();
+                            if (r >= 0 && r < kNewChatItemCount) {
+                                activateNewChatItem(r);
                             }
                         } else {
                             _newChatModal = false;
@@ -1161,7 +1212,7 @@ void UIManager::pollTouch() {
                                _state->hasTarget && _state->operatingMode != OperatingMode::FIXED &&
                                ty >= 97 && ty <= 111 && tx <= 198) {
                         clearNavigationTarget();
-                        showToast("Target cancelado");
+                        showToast(uiStr(_state->uiLang).tgtCleared);
                     } else if (_currentView == ActiveView::MAIN_TRACKER && !_stationActionModal &&
                                _state->qsoActive &&
                                ((_state->operatingMode == OperatingMode::FIXED && ty >= 45 && ty <= 64) ||
@@ -1190,7 +1241,7 @@ void UIManager::pollTouch() {
                             } else if (_currentView == ActiveView::TACTICAL_MAP) {
                                 if (_mapZoom > 10) _mapZoom--;
                             } else if (_currentView == ActiveView::SETTINGS) {
-                                if (_editingSetting) _editingSetting = false;
+                                if (_editingSetting) { _editingSetting = false; _settingEditCursor = 0; }
                                 else if (_editingSelector) cycleSettingValue(-1);
                                 else startEditingOrActionSetting();
                             }
@@ -1199,14 +1250,18 @@ void UIManager::pollTouch() {
                                 _selectedMapCallsign[0] = '\0';
                                 _currentView = ActiveView::TACTICAL_MAP;
                             } else if (_currentView == ActiveView::MENU_SCREEN) {
+                                { uint32_t nowB = millis();
                                 if (_config->isUnconfiguredCallsign(*_state)) {
-                                    showToast("Configura tu indicativo primero");
+                                    showToast(uiStr(_state->uiLang).cfgCallFirst);
+                                } else if (_lastManualBeaconMs != 0 && (nowB - _lastManualBeaconMs < 2000UL)) {
+                                    showToast(uiStr(_state->uiLang).bcnCooldown);
                                 } else if (_transport->sendPositionBeacon()) {
+                                    _lastManualBeaconMs = (nowB == 0) ? 1UL : nowB;
                                     if (_audio) _audio->play(TonePattern::TX_CLICK);
                                     showToast(getManualBeaconOkToast(_state));
                                 } else {
                                     showToast(getBeaconFailReason(_state));
-                                }
+                                } }
                             } else if (_currentView == ActiveView::CHAT_INBOX) {
                                 char peer[12], prev[44];
                                 uint16_t unread = 0;
@@ -1216,7 +1271,7 @@ void UIManager::pollTouch() {
                                     if (_state->unreadMessages >= cleared) _state->unreadMessages -= cleared;
                                     else _state->unreadMessages = 0;
                                     if (_inboxRow > 0) _inboxRow--;
-                                    showToast("Conversacion borrada");
+                                    showToast(uiStr(_state->uiLang).inboxDeleted);
                                 }
                             } else if (_currentView == ActiveView::MESSAGING) {
                                 if (_editingPeer) commitEditingPeer();
@@ -1241,7 +1296,7 @@ void UIManager::pollTouch() {
                                 if (_editingPeer) { _editingPeer = false; _peerCursor = 0; }
                                 else _currentView = ActiveView::MENU_SCREEN;
                             } else if (_currentView == ActiveView::SETTINGS) {
-                                if (_editingSetting) _editingSetting = false;
+                                if (_editingSetting) { _editingSetting = false; _settingEditCursor = 0; }
                                 else if (_editingSelector) cycleSettingValue(1);
                                 else _currentView = ActiveView::MENU_SCREEN;
                             } else {
@@ -1253,7 +1308,7 @@ void UIManager::pollTouch() {
                                ty >= 128 && ty <= 146 && tx >= 216 && tx <= 316) {
                         cycleStationFilter(1);
                         char fltToast[32];
-                        snprintf(fltToast, sizeof(fltToast), "Filtro: %s", getStationFilterLongName());
+                        snprintf(fltToast, sizeof(fltToast), uiStr(_state->uiLang).toastFilterFmt, getStationFilterLongName());
                         showToast(fltToast);
                         _needsFullRedraw = true;
                     } else if (_currentView == ActiveView::MAIN_TRACKER && !_stationActionModal &&
@@ -1269,19 +1324,24 @@ void UIManager::pollTouch() {
                             if (row == 0) { _currentView = ActiveView::STATION_LIST; _stationActionModal = false; }
                             else if (row == 1) { openChatInbox(); }
                             else if (row == 2) {
+                                { uint32_t nowB = millis();
                                 if (_config->isUnconfiguredCallsign(*_state)) {
-                                    showToast("Configura tu indicativo primero");
+                                    showToast(uiStr(_state->uiLang).cfgCallFirst);
+                                } else if (_lastManualBeaconMs != 0 && (nowB - _lastManualBeaconMs < 2000UL)) {
+                                    showToast(uiStr(_state->uiLang).bcnCooldown);
                                 } else if (_transport->sendPositionBeacon()) {
+                                    _lastManualBeaconMs = (nowB == 0) ? 1UL : nowB;
                                     if (_audio) _audio->play(TonePattern::TX_CLICK);
                                     showToast(getManualBeaconOkToast(_state));
                                 } else {
                                     showToast(getBeaconFailReason(_state));
-                                }
+                                } }
                             }
                             else if (row == 3) {
                                 _currentView = ActiveView::SETTINGS;
                                 _settingsRow = 0;
                                 _editingSetting = false;
+                                _settingEditCursor = 0;
                                 _editingSelector = false;
                             }
                             else if (row == 4) {
@@ -1317,6 +1377,24 @@ void UIManager::pollTouch() {
                         if (_editingPeer) commitEditingPeer();
                         else startEditingPeer();
                         _needsFullRedraw = true;
+                    } else if (_currentView == ActiveView::SETTINGS && _editingSetting &&
+                               ty >= 170 && ty <= 203) {
+                        size_t curLen = _settingEditBuf.length();
+                        int dx = (tx > 8) ? (tx - 8) : 0;
+                        if (curLen <= kComposeSize2MaxChars) {
+                            size_t col = (size_t)((dx + 6) / 12);
+                            if (col > curLen) col = curLen;
+                            _settingEditCursor = col;
+                        } else {
+                            size_t outStart[2], outEnd[2];
+                            int lines = computeComposeSpans(_settingEditBuf, kComposeCharsPerLine, outStart, outEnd);
+                            size_t row = (lines == 2 && ty >= 186) ? 1U : 0U;
+                            size_t col = (size_t)((dx + 3) / 6);
+                            size_t spanLen = outEnd[row] - outStart[row];
+                            if (col > spanLen) col = spanLen;
+                            _settingEditCursor = outStart[row] + col;
+                        }
+                        _needsFullRedraw = true;
                     } else if (_currentView == ActiveView::MESSAGING && !_editingPeer &&
                                ty >= 170 && ty <= 203) {
                         size_t curLen = _composeText.length();
@@ -1345,12 +1423,12 @@ void UIManager::pollTouch() {
                         } else if (tx >= 98 && tx <= 184 && ty >= 26 && ty <= 46) {
                             cycleStationFilter(1);
                             char fltToast[32];
-                            snprintf(fltToast, sizeof(fltToast), "Filtro: %s", getStationFilterLongName());
+                            snprintf(fltToast, sizeof(fltToast), uiStr(_state->uiLang).toastFilterFmt, getStationFilterLongName());
                             showToast(fltToast);
                             _needsFullRedraw = true;
                         } else if (_state->hasTarget && tx >= 4 && tx <= 196 && ty >= 47 && ty <= 69) {
                             clearNavigationTarget();
-                            showToast("Target cancelado");
+                            showToast(uiStr(_state->uiLang).tgtCleared);
                             _needsFullRedraw = true;
                         } else if (_selectedMapCallsign[0] != '\0' && ty >= 132 && ty <= 200) {
                             if (tx >= 14 && tx <= 108 && ty >= 174) {
@@ -1360,13 +1438,13 @@ void UIManager::pollTouch() {
                                     _selectedMapCallsign[0] = '\0';
                                     _currentView = ActiveView::MESSAGING;
                                 } else {
-                                    showToast("Estacion sin mensajeria");
+                                    showToast(uiStr(_state->uiLang).toastNoMsg);
                                 }
                             } else if (tx >= 114 && tx <= 208 && ty >= 174) {
                                 StationInfo st{};
                                 if (_store->findStation(_selectedMapCallsign, st)) {
                                     setNavigationTarget(st);
-                                    showToast("Target fijado");
+                                    showToast(uiStr(_state->uiLang).tgtSet);
                                 }
                                 _selectedMapCallsign[0] = '\0';
                             } else if (tx >= 214 && ty >= 174) {

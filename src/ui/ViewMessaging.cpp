@@ -257,16 +257,22 @@ void UIManager::selectChatPeer(const char* peer) {
 }
 
 void UIManager::sendCurrentMessage() {
-    if (_composeText.length() == 0) return;
+    const UiStrings& tr = uiStr(_state->uiLang);
+    _composeText.trim();
+    if (_composeText.length() == 0) {
+        clearDraftForPeer(_chatPeer);
+        showToast(tr.msgEmptyWarn);
+        return;
+    }
     if (_config->isUnconfiguredCallsign(*_state)) {
-        showToast("Configura tu indicativo primero");
+        showToast(tr.cfgCallFirst);
         return;
     }
     uint8_t seq = _store->enqueueOutgoing(_chatPeer, _composeText.c_str());
     if (seq > 0) {
         _transport->sendAprsMessagePacket(_chatPeer, _composeText.c_str(), seq);
         if (_audio) _audio->play(TonePattern::TX_CLICK);
-        showToast("Mensaje enviado");
+        showToast(tr.msgSent);
     }
     clearDraftForPeer(_chatPeer);
     _chatScrollOffset = 0;
@@ -297,30 +303,31 @@ void UIManager::drawChatInboxView(TFT_eSprite& gfx) {
     gfx.fillRect(0, 25, 320, 18, hdrBg);
     gfx.setTextSize(1);
 
+    const UiStrings& tr = uiStr(_state->uiLang);
     size_t convCount = _store->getConversationCount();
     if (_editingPeer) {
         size_t pCur = (_peerCursor <= _peerEditBuf.length()) ? _peerCursor : _peerEditBuf.length();
         const int prefixX = 6;
-        const int bufX = prefixX + 17 * 6; // "NUEVO CHAT PARA: " = 17 car.
+        const int bufX = prefixX + (int)strlen(tr.inboxNewPeerHdr) * 6;
         gfx.setTextColor(TFT_WHITE, hdrBg);
         gfx.setCursor(prefixX, 30);
-        gfx.print("NUEVO CHAT PARA: ");
+        gfx.print(tr.inboxNewPeerHdr);
         gfx.print(_peerEditBuf);
-        gfx.print("  (Enter = Abrir)");
+        gfx.print(tr.inboxEnterOpen);
         gfx.drawFastVLine(bufX + (int)pCur * 6 - 1, 29, 10, TFT_YELLOW);
     } else {
         gfx.setTextColor(TFT_YELLOW, hdrBg);
         gfx.setCursor(6, 30);
-        gfx.printf("BANDEJA DE MENSAJES (%u chats) - Click TB: Abrir", (unsigned)convCount);
+        gfx.printf(tr.inboxHdrFmt, (unsigned)convCount);
     }
 
     if (convCount == 0 && !_editingPeer) {
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
         gfx.setCursor(12, 74);
-        gfx.print("No hay conversaciones guardadas en SD.");
+        gfx.print(_state->sdMounted ? tr.inboxEmpty1 : tr.inboxEmpty1NoSd);
         gfx.setCursor(12, 92);
-        gfx.print("Pulsa + NUEVO o Click TB para escribir a un bot");
+        gfx.print(tr.inboxEmpty2);
         gfx.setCursor(12, 106);
         gfx.print("(CA2RXU-15, CA3EAP-12, SMSGTE, WXBOT, WHO-IS).");
     } else {
@@ -346,7 +353,7 @@ void UIManager::drawChatInboxView(TFT_eSprite& gfx) {
                 gfx.setTextSize(1);
                 gfx.setTextColor(TFT_WHITE, TFT_RED);
                 char uStr[12];
-                snprintf(uStr, sizeof(uStr), "%u NUEVO", unread);
+                snprintf(uStr, sizeof(uStr), tr.menuNewFmt, unread);
                 gfx.drawString(uStr, 286, y + 10);
                 gfx.setTextDatum(TL_DATUM);
             }
@@ -356,7 +363,7 @@ void UIManager::drawChatInboxView(TFT_eSprite& gfx) {
             if (getDraftPreview(peer, draftBuf, sizeof(draftBuf))) {
                 gfx.setTextColor(TFT_YELLOW, bg);
                 gfx.setCursor(8, y + 19);
-                gfx.printf("Borr: %.43s", draftBuf);
+                gfx.printf(tr.inboxDraftFmt, draftBuf);
             } else {
                 gfx.setTextColor(TFT_LIGHTGREY, bg);
                 gfx.setCursor(8, y + 19);
@@ -369,7 +376,7 @@ void UIManager::drawChatInboxView(TFT_eSprite& gfx) {
         drawNewChatModal(gfx);
     }
 
-    drawBottomButtons(gfx, "+ NUEVO", "BORRAR", "ATRAS", TFT_MAROON);
+    drawBottomButtons(gfx, tr.btnNew, tr.btnDelete, tr.btnBack, TFT_MAROON);
 }
 
 void UIManager::drawMessagingView(TFT_eSprite& gfx) {
@@ -377,26 +384,27 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
     gfx.fillRect(0, 25, 320, 20, hdrBg);
     gfx.setTextSize(1);
 
+    const UiStrings& tr = uiStr(_state->uiLang);
     size_t curLen = _composeText.length();
     size_t rem = (curLen < kMaxChatMsgLen) ? (kMaxChatMsgLen - curLen) : 0;
 
     if (_editingPeer) {
         size_t pCur = (_peerCursor <= _peerEditBuf.length()) ? _peerCursor : _peerEditBuf.length();
         const int prefixX = 6;
-        const int bufX = prefixX + 14 * 6; // "DESTINATARIO: " = 14 car.
+        const int bufX = prefixX + (int)strlen(tr.msgPeerHdr) * 6;
         gfx.setTextColor(TFT_WHITE, hdrBg);
         gfx.setCursor(prefixX, 31);
-        gfx.print("DESTINATARIO: ");
+        gfx.print(tr.msgPeerHdr);
         gfx.print(_peerEditBuf);
         gfx.print("  (Enter = OK)");
         gfx.drawFastVLine(bufX + (int)pCur * 6 - 1, 30, 10, TFT_YELLOW);
     } else {
         gfx.setTextColor(TFT_YELLOW, hdrBg);
         gfx.setCursor(6, 31);
-        gfx.printf("PARA: %s (TB:Scroll)", _chatPeer);
+        gfx.printf(tr.msgToFmt, _chatPeer);
 
         char cntBuf[24];
-        snprintf(cntBuf, sizeof(cntBuf), "%u/%u (quedan %u)",
+        snprintf(cntBuf, sizeof(cntBuf), tr.msgCntFmt,
                  (unsigned)curLen, (unsigned)kMaxChatMsgLen, (unsigned)rem);
 
         uint16_t pillBg = (rem == 0) ? TFT_RED : ((rem <= 10) ? 0x4100 : 0x1082);
@@ -440,11 +448,11 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
 
         gfx.setTextSize(1);
         if (m.outgoing) {
-            const char* stTag = (m.status == MsgStatus::ACKED) ? "[ACK OK]" :
-                                (m.status == MsgStatus::FAILED) ? "[SIN ACK]" : "[ENVIANDO]";
+            const char* stTag = (m.status == MsgStatus::ACKED) ? tr.msgAckOk :
+                                (m.status == MsgStatus::FAILED) ? tr.msgNoAck : tr.msgSending;
             gfx.setTextColor(m.status == MsgStatus::FAILED ? TFT_ORANGE : TFT_GREEN, bgCol);
             gfx.setCursor(boxX + 6, boxY + 3);
-            gfx.printf("YO -> %s %s", m.peer, stTag);
+            gfx.printf(tr.msgMeFmt, m.peer, stTag);
         } else {
             gfx.setTextColor(TFT_CYAN, bgCol);
             gfx.setCursor(boxX + 6, boxY + 3);
@@ -473,9 +481,9 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_DARKGREY, TFT_BLACK);
         gfx.setCursor(10, 78);
-        gfx.printf("Chat directo con %s (historial guardado en SD).", _chatPeer);
+        gfx.printf(_state->sdMounted ? tr.msgEmpty1 : tr.msgEmpty1NoSd, _chatPeer);
         gfx.setCursor(10, 92);
-        gfx.print("Escribe el mensaje con el teclado y pulsa Enter.");
+        gfx.print(tr.msgEmpty2);
     }
 
     uint16_t boxBorder = _editingPeer ? TFT_DARKGREY :
@@ -488,7 +496,7 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
     if (_editingPeer) {
         gfx.setTextSize(1);
         gfx.setCursor(8, 183);
-        gfx.print("Escribe indicativo arriba");
+        gfx.print(tr.msgTypePeer);
     } else {
         const size_t cCur = (_composeCursor <= curLen) ? _composeCursor : curLen;
         // NOTA UX: cambio determinista size 2 (<=25) / size 1 (>25) sin histeresis;
@@ -533,5 +541,5 @@ void UIManager::drawMessagingView(TFT_eSprite& gfx) {
         }
     }
 
-    drawBottomButtons(gfx, "DEST.", "ENVIAR", "ATRAS", 0x03E0);
+    drawBottomButtons(gfx, tr.btnPeer, tr.btnSend, tr.btnBack, 0x03E0);
 }

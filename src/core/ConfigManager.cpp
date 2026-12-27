@@ -84,6 +84,18 @@ const char* ConfigManager::getAprsIsServer(uint8_t idx) {
     return kAprsIsServers[idx % kAprsServerCount];
 }
 
+uint8_t ConfigManager::getMaxCommentLen(uint8_t beaconFieldsMask) {
+    uint8_t opt = 0;
+    if (beaconFieldsMask & BCN_FLD_COURSE_SPEED) opt += 7;
+    if (beaconFieldsMask & BCN_FLD_ALTITUDE)     opt += 9;
+    if (beaconFieldsMask & BCN_FLD_POS_TAG)      opt += 9;
+    if (beaconFieldsMask & BCN_FLD_BATTERY)      opt += 6;
+    int budget = (int)MAX_BEACON_INFO_BUDGET - 21 - (int)opt;
+    if (budget < 20) budget = 20;
+    if (budget > (int)MAX_BEACON_COMMENT_CAP) budget = (int)MAX_BEACON_COMMENT_CAP;
+    return (uint8_t)budget;
+}
+
 static void sanitizeCallsign(const char* in, char* out, size_t maxLen) {
     if (!out || maxLen == 0) return;
     if (!in) {
@@ -263,7 +275,10 @@ void ConfigManager::load(SystemState& state) {
     float rawCustomFreq    = prefs.getFloat("l_cfreq", DEFAULT_LORA_CUSTOM_FREQ_MHZ);
     state.loraCustomFreqMhz = (std::isfinite(rawCustomFreq) && rawCustomFreq >= 420.0f && rawCustomFreq <= 450.0f)
                                   ? rawCustomFreq : DEFAULT_LORA_CUSTOM_FREQ_MHZ;
-    state.uiLang           = min((uint8_t)1, prefs.getUChar("ui_lang", 0));
+    state.uiLang           = min((uint8_t)1, prefs.getUChar("ui_lang", DEFAULT_UI_LANG));
+    state.beaconFieldsMask = prefs.getUChar("bcn_msk", DEFAULT_BEACON_FIELDS_MASK) & 0x0F;
+    uint8_t rawEvN         = prefs.getUChar("bcn_evn", DEFAULT_BEACON_CMT_EVERY_N);
+    state.beaconCommentEveryN = (rawEvN >= 1 && rawEvN <= kBeaconEveryNMax) ? rawEvN : DEFAULT_BEACON_CMT_EVERY_N;
     state.loraPowerIdx     = prefs.getUChar("l_pwr", 0) % kLoRaPowerCount;
 
     uint8_t rawPath        = prefs.getUChar("a_path", DEFAULT_APRS_PATH_IDX);
@@ -356,6 +371,10 @@ void ConfigManager::save(const SystemState& state) {
                           ? state.loraCustomFreqMhz : DEFAULT_LORA_CUSTOM_FREQ_MHZ;
     prefs.putFloat("l_cfreq", safeCfreq);
     prefs.putUChar("ui_lang", min((uint8_t)1, state.uiLang));
+    prefs.putUChar("bcn_msk", state.beaconFieldsMask & 0x0F);
+    uint8_t safeEvN = (state.beaconCommentEveryN >= 1 && state.beaconCommentEveryN <= kBeaconEveryNMax)
+                          ? state.beaconCommentEveryN : DEFAULT_BEACON_CMT_EVERY_N;
+    prefs.putUChar("bcn_evn", safeEvN);
     prefs.putUChar("l_pwr", state.loraPowerIdx % kLoRaPowerCount);
     prefs.putUChar("a_path", safePath);
     prefs.putUChar("a_srv", state.aprsIsServerIdx % kAprsServerCount);
@@ -451,6 +470,10 @@ bool ConfigManager::exportToSd(const SystemState& state) {
                  (std::isfinite(state.loraCustomFreqMhz) && state.loraCustomFreqMhz >= 420.0f && state.loraCustomFreqMhz <= 450.0f)
                      ? state.loraCustomFreqMhz : DEFAULT_LORA_CUSTOM_FREQ_MHZ);
         f.printf("  \"uiLang\": %u,\n", (unsigned)min((uint8_t)1, state.uiLang));
+        f.printf("  \"beaconFieldsMask\": %u,\n", (unsigned)(state.beaconFieldsMask & 0x0F));
+        f.printf("  \"beaconCommentEveryN\": %u,\n",
+                 (unsigned)((state.beaconCommentEveryN >= 1 && state.beaconCommentEveryN <= kBeaconEveryNMax)
+                                ? state.beaconCommentEveryN : DEFAULT_BEACON_CMT_EVERY_N));
         f.printf("  \"loraPowerIdx\": %u,\n", (unsigned)state.loraPowerIdx);
         f.printf("  \"aprsPathIdx\": %u,\n", (unsigned)safePath);
         f.printf("  \"aprsIsServerIdx\": %u,\n", (unsigned)state.aprsIsServerIdx);
@@ -592,7 +615,7 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
         return false;
     }
 
-    char buf[48];
+    char buf[72];
     double dVal = 0.0;
     int iVal = 0;
     bool bVal = false;
@@ -655,6 +678,10 @@ bool ConfigManager::syncWithSd(SystemState& state, bool forceImportFromSd) {
         state.loraCustomFreqMhz = (float)dVal;
     }
     if (parseJsonInt(json, "uiLang", iVal)) state.uiLang = (uint8_t)constrain(iVal, 0, 1);
+    if (parseJsonInt(json, "beaconFieldsMask", iVal)) state.beaconFieldsMask = (uint8_t)(constrain(iVal, 0, 15) & 0x0F);
+    if (parseJsonInt(json, "beaconCommentEveryN", iVal)) {
+        state.beaconCommentEveryN = (uint8_t)constrain(iVal, 1, (int)kBeaconEveryNMax);
+    }
     if (parseJsonInt(json, "loraPowerIdx", iVal)) state.loraPowerIdx = (uint8_t)constrain(iVal, 0, kLoRaPowerCount - 1);
     if (parseJsonInt(json, "aprsPathIdx", iVal)) {
         state.aprsPathIdx = (iVal >= 0 && iVal < kAprsPathCount) ? (uint8_t)iVal : DEFAULT_APRS_PATH_IDX;

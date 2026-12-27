@@ -19,6 +19,7 @@
 #include "maps/MapManager.h"
 #include "core/AudioManager.h"
 #include "ui/UIManager.h"
+#include "ui/Strings.h"
 #include "core/DebugLog.h"
 
 SemaphoreHandle_t spiMutex;
@@ -79,18 +80,26 @@ static void logI2cDiagnostics() {
 }
 
 static uint32_t sampleBatteryMv() {
-    uint32_t sum = 0;
-    uint32_t mn = 0xFFFFFFFFUL;
-    uint32_t mx = 0;
-    constexpr int kSamples = 16;
+    // 24 samples over ~24 ms, drop lowest 4 and highest 4 to suppress RF/Wi-Fi TX ripple
+    constexpr int kSamples = 24;
+    constexpr int kTrim = 4;
+    uint32_t vals[kSamples];
     for (int i = 0; i < kSamples; i++) {
-        uint32_t v = (uint32_t)analogReadMilliVolts(BAT_ADC_PIN) * 2U;
-        sum += v;
-        if (v < mn) mn = v;
-        if (v > mx) mx = v;
-        delayMicroseconds(150);
+        vals[i] = (uint32_t)analogReadMilliVolts(BAT_ADC_PIN) * 2U;
+        if (i + 1 < kSamples) delayMicroseconds(1000);
     }
-    return (sum - mn - mx) / (kSamples - 2);
+    for (int i = 1; i < kSamples; i++) {
+        uint32_t key = vals[i];
+        int j = i - 1;
+        while (j >= 0 && vals[j] > key) {
+            vals[j + 1] = vals[j];
+            j--;
+        }
+        vals[j + 1] = key;
+    }
+    uint32_t sum = 0;
+    for (int i = kTrim; i < kSamples - kTrim; i++) sum += vals[i];
+    return sum / (kSamples - 2 * kTrim);
 }
 
 static uint8_t lipoMvToPct(uint32_t mv) {
@@ -539,12 +548,12 @@ void setup() {
     uiMgr.begin(spiMutex, &sysState, &msgStore, &transportMgr, &mapMgr, &configMgr, &audioMgr);
     SPIClass& sharedSpi = uiMgr.getSpi();
 
-    uiMgr.drawBootStatus("Iniciando GPS y audio I2S...", 35, TFT_CYAN);
+    uiMgr.drawBootStatus(uiStr(sysState.uiLang).bootGpsAudio, 35, TFT_CYAN);
     sysState.gpsBaudRate = (sysState.gpsBaudMode == 1) ? 9600 : 38400;
     Serial1.begin(sysState.gpsBaudRate, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
     audioMgr.begin(&sysState);
 
-    uiMgr.drawBootStatus("Verificando tarjeta MicroSD...", 55, TFT_CYAN);
+    uiMgr.drawBootStatus(uiStr(sysState.uiLang).bootCheckingSd, 55, TFT_CYAN);
     digitalWrite(TFT_CS_PIN, HIGH);
     digitalWrite(LORA_CS_PIN, HIGH);
     if (xSemaphoreTake(spiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
@@ -573,7 +582,7 @@ void setup() {
                    resetReasonLabel(rstReason),
                    (unsigned long)freeIntKb,
                    (unsigned long)freePsKb);
-    DebugLog::logf(DebugCat::SYS, !sysState.sdMounted, "SD: %s | Call: %s",
+    DebugLog::logf(DebugCat::SYS, false, "SD: %s | Call: %s",
                    sysState.sdMounted ? "OK" : "NO", sysState.activeCallsign);
     logI2cDiagnostics();
     DebugLog::initSdAutoLog(spiMutex, sysState.sdMounted, rstWarn,
@@ -587,13 +596,13 @@ void setup() {
     }
     sysState.mapLayer = mapMgr.ensureValidLayer(sysState.mapLayer);
 
-    uiMgr.drawBootStatus(sysState.sdMounted ? "MicroSD y config sincronizadas" : "Sin MicroSD (modo NVS/RAM)",
+    uiMgr.drawBootStatus(sysState.sdMounted ? uiStr(sysState.uiLang).bootSdSynced : uiStr(sysState.uiLang).bootNoSd,
                          70, sysState.sdMounted ? TFT_GREEN : TFT_YELLOW);
 
-    uiMgr.drawBootStatus("Iniciando radio LoRa SX1262...", 85, TFT_CYAN);
+    uiMgr.drawBootStatus(uiStr(sysState.uiLang).bootInitLora, 85, TFT_CYAN);
     bool loraOk = transportMgr.begin(spiMutex, &sharedSpi, &msgStore, &sysState, &configMgr);
 
-    uiMgr.drawBootStatus(loraOk ? "Sistema listo (LoRa UHF)" : "Aviso: LoRa no detectado",
+    uiMgr.drawBootStatus(loraOk ? uiStr(sysState.uiLang).bootReady : uiStr(sysState.uiLang).bootLoraMissing,
                          100, loraOk ? TFT_GREEN : TFT_RED);
     delay(350);
 
@@ -669,15 +678,30 @@ void loop() {
                         s_gnssFilter.hasAcceptedAlt = true;
                         s_gnssFilter.lastAcceptedAltM = altVal;
                     }
-                    if (gps.speed.isValid() && gps.speed.age() <= kGpsMaxMetaAgeMs) {
-                        float sp = (float)gps.speed.kmph();
-                        sysState.speedKmh = (sp >= 1.5f) ? sp : 0.0f;
-                    } else {
+                    static uint8_t s_highSpeedStreak = 0;
+                    static uint32_t s_lastSpeedEpochMs = 0;
+                    bool speedFresh = gps.speed.isValid() && gps.speed.age() <= kGpsMaxMetaAgeMs;
+                    float sp = speedFresh ? (float)gps.speed.kmph() : 0.0f;
+                    if (!speedFresh || !std::isfinite(sp) || sp < 2.0f) {
+                        s_highSpeedStreak = 0;
                         sysState.speedKmh = 0.0f;
+                    } else if (sp >= 4.0f) {
+                        if (s_highSpeedStreak == 0 || (uint32_t)(gpsNow - s_lastSpeedEpochMs) > 6000UL) {
+                            s_highSpeedStreak = 1;
+                            s_lastSpeedEpochMs = gpsNow;
+                        } else if ((uint32_t)(gpsNow - s_lastSpeedEpochMs) >= 700UL) {
+                            if (s_highSpeedStreak < 255U) s_highSpeedStreak++;
+                            s_lastSpeedEpochMs = gpsNow;
+                        }
+                        double stepKm = sysState.hasLastGps ? gnssDistanceKm(sysState.lastGpsLat, sysState.lastGpsLon, cLat, cLon) : 0.0;
+                        sysState.speedKmh = (s_highSpeedStreak >= 2 || stepKm >= 0.018) ? sp : 0.0f;
+                    } else {
+                        s_highSpeedStreak = 0;
+                        sysState.speedKmh = sp;
                     }
                     if (gps.course.isValid() && gps.course.age() <= kGpsMaxMetaAgeMs) {
                         sysState.courseDeg = (float)gps.course.deg();
-                        if (sysState.speedKmh >= 3.0f) {
+                        if (sysState.speedKmh >= 4.0f) {
                             sysState.lastValidHeading = sysState.courseDeg;
                         }
                     }
@@ -829,16 +853,19 @@ void loop() {
         lastBatMs = millis();
         uint32_t mvRaw = sampleBatteryMv();
         bool prevExt = sysState.externalPower;
+        uint32_t batNowMs = millis();
+        bool recentTx = (sysState.txAnimKind != 0) && ((int32_t)(sysState.txAnimUntilMs + 1000UL - batNowMs) > 0);
         if (batFilteredMv == 0) {
             batFilteredMv = mvRaw;
             sysState.externalPower = (mvRaw >= 4160U);
         } else {
-            // Histeresis para evitar parpadeo USB/bateria al borde del umbral
             sysState.externalPower = prevExt ? (mvRaw >= 4120U) : (mvRaw >= 4160U);
             if (prevExt != sysState.externalPower) {
-                batFilteredMv = mvRaw; // Reancla rapido al conectar/desconectar cable
-            } else {
-                batFilteredMv = (batFilteredMv * 13U + mvRaw * 7U + 10U) / 20U;
+                batFilteredMv = mvRaw;
+            } else if (!recentTx) {
+                uint32_t clampedRaw = mvRaw;
+                if (mvRaw + 40U < batFilteredMv) clampedRaw = batFilteredMv - 40U;
+                batFilteredMv = (batFilteredMv * 16U + clampedRaw * 4U + 10U) / 20U;
             }
         }
         sysState.batteryPct = lipoMvToPct(batFilteredMv);

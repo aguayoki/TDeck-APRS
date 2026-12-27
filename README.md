@@ -1,94 +1,99 @@
-# TDeck-APRS — Firmware APRS Híbrido (LoRa UHF + APRS-IS)
+# TDeck-APRS — Hybrid LoRa UHF + APRS-IS Firmware
 
-Firmware modular **Zero-Config** para **LilyGO T-Deck Plus** (ESP32-S3, SX1262 LoRa UHF `70 cm` / `433 MHz`, GPS, pantalla táctil, trackball y teclado QWERTY), acompañado de un **Estudio Web todo-en-uno** para flasheo por USB-C, configuración del equipo, capas de mapas (`/maps/layers.json`) y precarga/auditoría offline.
+**English** | [Español](README.es.md)
 
-* **Última pre-release publicada:** `v0.2.0-beta.3` *(anteriores: `v0.2.0-beta.2`, `v0.2.0-beta.1`)*
-* **Rama `main` (`0.2.0-dev`):** preparando **`v0.2.0-beta.4`** *(siguiente paso antes de `v0.2.0` estable: validación en terreno + localización completa **ES/EN**; `v0.3.0` irá en rama separada)*
-* **Estudio Web (USB Flash + Config + Mapas SD):** <https://aguayoki.github.io/TDeck-APRS/>
-* **Releases y Binarios:** <https://github.com/aguayoki/TDeck-APRS/releases>
-* **Issues y Seguimiento:** [`Issues`](https://github.com/aguayoki/TDeck-APRS/issues) · [`Milestones`](https://github.com/aguayoki/TDeck-APRS/milestones) · [`CHANGELOG.md`](CHANGELOG.md)
-* **Licencia:** [`GPL-3.0-or-later`](LICENSE) · Avisos de terceros: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+Modular **Zero-Config** APRS firmware for **LilyGO T-Deck Plus** (ESP32-S3, SX1262 LoRa UHF `70 cm` / `433 MHz`, GPS, touchscreen, trackball, and QWERTY keyboard), paired with an all-in-one **4-view Web Studio** for setup onboarding, device configuration, offline SD map management (`/maps/layers.json`), and USB-C flashing.
 
----
-
-## Puesta en Marcha Rápida (Sin Compilar)
-
-1. Necesitas un **LilyGO T-Deck Plus** (`433 MHz` UHF), cable **USB-C de datos** y **Chrome, Brave o Edge** *(MicroSD FAT32 opcional)*.
-2. Abre [**https://aguayoki.github.io/TDeck-APRS/**](https://aguayoki.github.io/TDeck-APRS/) → pestaña **3. USB Flash**, deja **`0x0 (Imagen Merged Completa)`** y flashea el último release.
-3. Conecta tu MicroSD FAT32 en el Estudio Web → pestaña **1. Equipo** (con selector **`ES | EN`**), configura **Región ITU `70 cm`** / frecuencia LoRa (`433.775 MHz` por defecto o custom `420–450 MHz`), potencia ham (`10–22 dBm`), indicativo, ubicación base (Grid Maidenhead o doble clic en mapa), redes Wi-Fi y API Key de Thunderforest *(recomendada)*.
-4. Pulsa **Onboarding Rapido: Config + Pack Mapa 5km (Z10-Z13)** para guardar `/config/tdeck.json`, `/maps/layers.json` y mapas iniciales en `RGB565`.
-5. Inserta la MicroSD en el T-Deck y enciéndelo *(sin SD, configura todo desde **Menú → Configuración**)*.
-
-> Guía detallada de flasheo, recuperación de bootloader y solución de problemas: **[`docs/INSTALL.md`](docs/INSTALL.md)**.
+* **Latest published pre-release:** `v0.2.0-beta.3` *(previous: `v0.2.0-beta.2`, `v0.2.0-beta.1`, `v0.1.0-beta.6`)*
+* **Branch `main` (`0.2.0-dev`):** preparing **`v0.2.0-beta.4`** *(EN default `i18n`, configurable beacon fields & dynamic comment budget, responsive Settings text editor with trackball/touch cursor, clean No-SD UX, `?` bot presets for `CA2RXU-15`/`CA3EAP-12`, `CA3AHT-7` field-log fixes, redesigned 4-view Web Studio, and bilingual docs; `v0.3.0` will branch separately)*
+* **Web Studio (Wizard + Config + SD Maps + USB Flash):** <https://aguayoki.github.io/TDeck-APRS/>
+* **Releases & Binaries:** <https://github.com/aguayoki/TDeck-APRS/releases>
+* **Tracking:** [`Issues`](https://github.com/aguayoki/TDeck-APRS/issues) · [`Milestones`](https://github.com/aguayoki/TDeck-APRS/milestones) · [`CHANGELOG.md`](CHANGELOG.md)
+* **License:** [`GPL-3.0-or-later`](LICENSE) · Third-party notices: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 
 ---
 
-## Documentación
+## Quick Start (No Compiling)
 
-| Guía | Contenido |
+1. You need a **LilyGO T-Deck Plus** (`433 MHz` UHF), a **data USB-C cable**, and **Chrome, Brave, or Edge** *(FAT32 MicroSD optional)*.
+2. Open [**https://aguayoki.github.io/TDeck-APRS/**](https://aguayoki.github.io/TDeck-APRS/) (defaults to **EN**, switchable via **EN | es**). Follow **`1. Setup Wizard`** *(5 guided steps)*, or go straight to **`4. USB Flash`**, keep **`0x0 (Full Merged Image)`**, and flash the latest release.
+3. Optionally link your FAT32 MicroSD folder and customize settings under **`2. Configuration`** *(7 sections with `?` tooltips and live beacon preview)*: ITU **`70 cm` region** / LoRa frequency (`433.775 MHz` default or custom `420–450 MHz`), ham TX power (`10–22 dBm`), callsign, beacon fields & comment, optional base location *(clearable Maidenhead Grid or map double-click)*, Wi-Fi profiles, and Thunderforest API key *(recommended)*.
+4. Save directly to SD with **`Save Config to SD`** / **`Config + 5km Map Pack`** *(writes `/config/tdeck.json`, `/maps/layers.json`, and initial `RGB565` tiles)*, or click **`Download tdeck.json`** to copy later. Manage layers and audit tiles under **`3. SD Maps`**.
+5. Insert the MicroSD into the T-Deck and power on *(without SD, configure everything on the device via **Menu → Settings**; **Language / Idioma** is row `0`)*.
+
+> Detailed flashing, bootloader recovery, and troubleshooting guide: **[`docs/en/INSTALL.md`](docs/en/INSTALL.md)**.
+
+---
+
+## Documentation
+
+| Guide | Contents |
 | :--- | :--- |
-| **[`docs/INSTALL.md`](docs/INSTALL.md)** | Requisitos, flasheo USB-C con MD5, onboarding MicroSD, tabla `default_16MB.csv` y recuperación |
-| **[`docs/TRANSPORTS.md`](docs/TRANSPORTS.md)** | 4 modos (`RF ON`, `HYB RF`, `HYB`, `IS`), barra superior, regiones `70 cm`, ambigüedad APRS, Path RF y SOS |
-| **[`docs/MAPS.md`](docs/MAPS.md)** | 7 capas PNG/RGB565, `/maps/layers.json`, filtro OSM `403`, Estudio Web, CLI `fetch_tiles.py` y pines |
-| **[`docs/CONTROLS.md`](docs/CONTROLS.md)** | Referencia rápida de teclado QWERTY, atajo **`G`**, trackball y toques por vista |
-| **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** | Arquitectura interna: SX1262/CAD, parsers WX/Mic-E, GNSS+RTC, TSV de 5 col., barra superior y `AutoLog` |
-| **[`docs/ROADMAP.md`](docs/ROADMAP.md)** | Hoja de ruta macro (`v0.2.0` → `v0.3.0` → `v0.4.0` → `v0.5.0+`) |
-| **[`CONTRIBUTING.md`](CONTRIBUTING.md)** | Cómo reportar pruebas de terreno (`field-report.yml`), ramas, Milestones y licencia |
+| **[`docs/en/INSTALL.md`](docs/en/INSTALL.md)** | Requirements, USB-C flashing with MD5, 4-view Web Studio onboarding, `default_16MB.csv`, and recovery |
+| **[`docs/en/TRANSPORTS.md`](docs/en/TRANSPORTS.md)** | 4 modes (`RF ON`, `HYB RF`, `HYB`, `IS`), top bar, beacon fields & comment budget, `70 cm` regions, ambiguity, and SOS |
+| **[`docs/en/MAPS.md`](docs/en/MAPS.md)** | 7 PNG/RGB565 layers, `/maps/layers.json`, OSM `403` filter, 4-view Web Studio, CLI `fetch_tiles.py`, and pin colors |
+| **[`docs/en/CONTROLS.md`](docs/en/CONTROLS.md)** | Quick reference for QWERTY keyboard, **`G`** shortcut, `+ NEW` `?` bot presets, responsive Settings editor, trackball, and touch zones |
+| **[`docs/en/ARCHITECTURE.md`](docs/en/ARCHITECTURE.md)** | Internals: SX1262/CAD, WX/Mic-E parsers, GNSS+RTC, 5-col TSV, `Strings.h` i18n, No-SD handling, anti-drift & battery filtering |
+| **[`docs/en/ROADMAP.md`](docs/en/ROADMAP.md)** | Macro roadmap (`v0.2.0` → `v0.3.0` → `v0.4.0` → `v0.5.0+`) |
+| **[`CONTRIBUTING.md`](CONTRIBUTING.md)** | Field-test reporting (`field-report-en.yml` / `field-report.yml`), branching, Milestones, and license |
 
 ---
 
-## Compilación desde el Código Fuente (PlatformIO)
+## Build from Source (PlatformIO)
 
 ```bash
 git clone https://github.com/aguayoki/TDeck-APRS.git
 cd TDeck-APRS
 
-# Opción A: última pre-release publicada
-git checkout v0.2.0-beta.2
+# Option A: latest published pre-release
+git checkout v0.2.0-beta.3
 
-# Opción B: desarrollo en main (0.2.0-dev.*)
+# Option B: active development on main (0.2.0-dev.*)
 # git checkout main
 
 pio run
 ```
 
-* `scripts/set_version.py` resuelve `FW_VERSION` y `ENABLE_AUTO_DEBUG_LOG`: **`ON`** en `-dev` / `-beta`, **`OFF`** en tags estables o RC.
-* En árboles sin `.git` (ZIP/tarball), usa el valor de `include/defaults.h` (validado contra el tag por `.github/workflows/release.yml`). Para sobrescribir en local: `TDECK_FW_VERSION` o `TDECK_AUTO_DEBUG_LOG=0|1`.
-* Al terminar, `scripts/merge_bin.py` genera `.pio/build/<entorno>/CA3EAP-TDeck-merged.bin` (flasheable en `0x0`).
+* `scripts/set_version.py` resolves `FW_VERSION` and `ENABLE_AUTO_DEBUG_LOG`: **`ON`** for `-dev` / `-beta`, **`OFF`** for stable or RC tags.
+* In trees without `.git` (ZIP/tarball), it uses `include/defaults.h` (verified against the tag by `.github/workflows/release.yml`). Local overrides: `TDECK_FW_VERSION` or `TDECK_AUTO_DEBUG_LOG=0|1`.
+* Post-build hook `scripts/merge_bin.py` outputs `.pio/build/<env>/CA3EAP-TDeck-merged.bin` (flash at `0x0`).
 
 ---
 
-## Estructura del Repositorio
+## Repository Structure
 
 ```text
 ├── .github/
-│   ├── ISSUE_TEMPLATE/     # field-report.yml (plantilla de pruebas en terreno)
-│   └── workflows/          # pages.yml (Estudio Web + latest.json) y release.yml (guard de tag)
-├── docs/                   # Manual versionado y ROADMAP.md
-├── include/                # defaults.h (neutro), pin_config.h, custom_characters.h y types.h
-├── scripts/                # set_version.py y merge_bin.py
+│   ├── ISSUE_TEMPLATE/     # field-report-en.yml & field-report.yml
+│   └── workflows/          # pages.yml (Web Studio + latest.json) & release.yml (tag guard)
+├── docs/
+│   ├── en/                 # English documentation (default)
+│   └── es/                 # Documentación en español
+├── include/                # defaults.h (neutral, EN default), pin_config.h, custom_characters.h, types.h
+├── scripts/                # set_version.py & merge_bin.py
 ├── src/
-│   ├── main.cpp            # Arranque, FreeRTOS (Core 0/1), filtro GNSS, RTC GPS y batería
-│   ├── core/               # ConfigManager, MessageStore (TSV 5 col.), AudioManager y DebugLog
-│   ├── maps/               # MapManager (layers.json, RGB565 atómico, anti-403 OSM)
-│   ├── radio/              # TransportManager (SX1262, s_netMutex, ambigüedad, WX/Mic-E/APRS)
-│   └── ui/                 # UIManager (barra superior + caché 3x2), UIInput y vistas modulares
-├── tools/                  # sd_preparer.html (Estudio Web ES/EN) y fetch_tiles.py (CLI)
+│   ├── main.cpp            # Boot, FreeRTOS (Core 0/1), GNSS filter, GPS RTC, speed & battery smoothing
+│   ├── core/               # ConfigManager (beacon budget), MessageStore (5-col TSV), AudioManager, DebugLog
+│   ├── maps/               # MapManager (layers.json, atomic RGB565, OSM anti-403)
+│   ├── radio/              # TransportManager (SX1262, s_netMutex, beacon mask, ambiguity, WX/Mic-E)
+│   └── ui/                 # Strings.h (EN/ES flash, 17999 B), UIManager (+ NEW presets + 3x2 cache), UIInput, Views
+├── tools/                  # sd_preparer.html (4-view Web Studio EN/ES, 170101 B) & fetch_tiles.py (CLI)
 ├── CHANGELOG.md
-├── CONTRIBUTING.md
+├── CONTRIBUTING.md         # EN (+ CONTRIBUTING.es.md)
 ├── LICENSE                 # GNU GPL-3.0-or-later
-└── THIRD_PARTY_NOTICES.md  # Licencias de librerías y atribución cartográfica
+├── README.es.md
+└── THIRD_PARTY_NOTICES.md
 ```
 
 ---
 
-## Aviso Legal, Mapas y Regulación RF
+## Legal, Maps & RF Compliance
 
-* **Licencia de código:** distribuido bajo **GNU GPL-3.0-or-later** ([`LICENSE`](LICENSE)). Detalle de dependencias y agradecimientos a proyectos de referencia en [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-* **Uso de radiofrecuencia:** este firmware está destinado a **radioaficionados con licencia vigente**. Cada operador es responsable de seleccionar la frecuencia, sub-banda y potencia permitidas por la regulación de su país y dentro de los límites de hardware de su equipo.
-* **Datos cartográficos:** los mapas no están cubiertos por la GPL del firmware (`© OpenStreetMap contributors`, `OpenTopoMap`, `Thunderforest`).
+* **Code license:** released under **GNU GPL-3.0-or-later** ([`LICENSE`](LICENSE)). Dependency licenses and reference credits are detailed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+* **Amateur radio use:** this firmware is intended for **licensed amateur radio operators**. Each operator is responsible for complying with local band plans, frequency allocations, and power limits within the hardware capabilities of the device.
+* **Map data:** downloaded tiles are not covered by the firmware GPL (`© OpenStreetMap contributors`, `OpenTopoMap`, `Thunderforest`).
 
-## Créditos y Agradecimientos
+## Credits & Acknowledgments
 
-* **Alonso (`CA3AHT`)** – *Beta Tester*: reportes y pruebas en terreno que permitieron validar y pulir el carácter **`@`** (`Sym+P`), la calibración de batería al desconectar USB-C, el indicador **TX/ACK** en barra superior, el **SSID por modo**, el flujo de **mensajería/`APSPOT`**, la UX del chat y la estabilidad Wi-Fi/reinicios.
-* Comunidad LoRa APRS, en especial los aprendizajes e inspiración del ecosistema de **Ricardo Guzmán (`CE2RXU`)** *(bot APRS activo como `CA2RXU-15`)*.
+* **Alonso (`CA3AHT`)** – *Beta Tester*: extensive field testing and real-world logs (`CA3AHT-7`) that helped validate and refine `@` (`Sym+P`), USB-C battery calibration, top-bar **TX/ACK** animation, **per-mode SSID**, **`APSPOT`** POTA spots, chat UX, Wi-Fi stability, and in `v0.2.0-beta.4` uncovered the RF `1-in-3` compact-comment perception, `comment[48]` battery clipping, whitespace-only message retries, parked phantom speed/SmartBeaconing bursts, and RF TX battery sag.
+* The LoRa APRS community, especially lessons and interoperability patterns inspired by **Ricardo Guzmán (`CE2RXU`)** *(APRS bot active as `CA2RXU-15`, alongside `CA3EAP-12`)*.

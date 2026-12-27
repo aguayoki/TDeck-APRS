@@ -2,13 +2,13 @@
 #include "defaults.h"
 #include <SD.h>
 
-static const char* debugFilterLabel(DebugFilter f) {
+static const char* debugFilterLabel(DebugFilter f, uint8_t lang) {
     switch (f) {
         case DebugFilter::RF:  return "RF";
         case DebugFilter::IS:  return "IS";
         case DebugFilter::GPS: return "GPS";
         case DebugFilter::ERR: return "ERR";
-        default:               return "TODO";
+        default:               return uiStr(lang).dbgAll;
     }
 }
 
@@ -47,7 +47,7 @@ void UIManager::openDebugView() {
 
 void UIManager::saveDebugLogToSd() {
     if (!_state->sdMounted || !_spiMutex) {
-        showToast("Requiere MicroSD para log");
+        showToast(uiStr(_state->uiLang).dbgNeedSd);
         return;
     }
 
@@ -98,7 +98,7 @@ void UIManager::saveDebugLogToSd() {
             DebugStats st = DebugLog::getStats();
             char line[200];
             int n = snprintf(line, sizeof(line),
-                             "# CA3EAP T-Deck Debug Log\n"
+                             "# TDeck-APRS Debug Log\n"
                              "# FW=v%s\n"
                              "# LoRaInit=%d RxBoost=%d RX=%lu ERR=%lu TX=%lu IS_TX=%lu IS_RX=%lu\n"
                              "# GPS=%lu NMEA=%lu\n\n",
@@ -140,14 +140,15 @@ void UIManager::saveDebugLogToSd() {
     if (ok) {
         if (_audio) _audio->play(TonePattern::TX_CLICK);
         char toast[36];
-        snprintf(toast, sizeof(toast), "Log: %s", savedName);
+        snprintf(toast, sizeof(toast), uiStr(_state->uiLang).dbgLogSavedFmt, savedName);
         showToast(toast);
     } else {
-        showToast("Error guardando log");
+        showToast(uiStr(_state->uiLang).dbgLogErr);
     }
 }
 
 void UIManager::drawDebugView(TFT_eSprite& gfx) {
+    const UiStrings& tr = uiStr(_state->uiLang);
     DebugStats st = DebugLog::getStats();
     size_t total = DebugLog::getFilteredCount(_debugFilter);
     _lastDebugVersion = DebugLog::getVersion();
@@ -181,7 +182,7 @@ void UIManager::drawDebugView(TFT_eSprite& gfx) {
 
     gfx.setTextDatum(TR_DATUM);
     gfx.setTextColor(_debugPaused ? TFT_ORANGE : TFT_GREEN, 0x1082);
-    gfx.drawString(_debugPaused ? "PAUSA" : "VIVO", 312, 27);
+    gfx.drawString(_debugPaused ? tr.dbgPause : tr.dbgLive, 312, 27);
     gfx.setTextDatum(TL_DATUM);
 
     gfx.setTextColor(TFT_LIGHTGREY, 0x1082);
@@ -199,7 +200,7 @@ void UIManager::drawDebugView(TFT_eSprite& gfx) {
     gfx.setTextColor(TFT_CYAN, 0x18E3);
     gfx.setCursor(8, 53);
     gfx.printf("[%s] %u/%u -%d",
-               debugFilterLabel(_debugFilter),
+               debugFilterLabel(_debugFilter, _state->uiLang),
                (unsigned)total,
                (unsigned)DebugLog::kMaxEntries,
                _debugScrollOffset);
@@ -207,11 +208,14 @@ void UIManager::drawDebugView(TFT_eSprite& gfx) {
     gfx.fillRoundRect(160, 49, 72, 15, 3, TFT_MAROON);
     gfx.setTextDatum(MC_DATUM);
     gfx.setTextColor(TFT_WHITE, TFT_MAROON);
-    gfx.drawString("LIMPIAR", 196, 56);
+    gfx.drawString(tr.dbgClear, 196, 56);
 
-    gfx.fillRoundRect(236, 49, 80, 15, 3, 0x03E0);
-    gfx.setTextColor(TFT_WHITE, 0x03E0);
-    gfx.drawString("LOG -> SD", 276, 56);
+    uint16_t logBtnBg = _state->sdMounted ? 0x03E0 : 0x2104;
+    uint16_t logBtnFg = _state->sdMounted ? TFT_WHITE : TFT_DARKGREY;
+    gfx.fillRoundRect(236, 49, 80, 15, 3, logBtnBg);
+    if (!_state->sdMounted) gfx.drawRoundRect(236, 49, 80, 15, 3, 0x4208);
+    gfx.setTextColor(logBtnFg, logBtnBg);
+    gfx.drawString(_state->sdMounted ? tr.dbgSaveBtn : tr.dbgNoSdBtn, 276, 56);
     gfx.setTextDatum(TL_DATUM);
 
     // Area tipo terminal serie con encabezado Debug Log + version (sin desplazar botones y=49..64)
@@ -235,11 +239,11 @@ void UIManager::drawDebugView(TFT_eSprite& gfx) {
     if (total == 0) {
         gfx.setTextColor(TFT_DARKGREY, TFT_BLACK);
         gfx.setCursor(10, 88);
-        gfx.print("Sin eventos para este filtro.");
+        gfx.print(tr.dbgEmpty1);
         gfx.setCursor(10, 102);
-        gfx.print("TB Arr/Abj: Scroll | Izq/Der: Filtro");
+        gfx.print(tr.dbgEmpty2);
         gfx.setCursor(10, 116);
-        gfx.print("Click TB/Esp: Pausa | S: SD | D: Salir");
+        gfx.print(tr.dbgEmpty3);
     } else {
         const int kCharsPerLine = 50;
         const int kLineH = 9;
@@ -278,5 +282,5 @@ void UIManager::drawDebugView(TFT_eSprite& gfx) {
         }
     }
 
-    drawBottomButtons(gfx, _debugPaused ? "VIVO" : "PAUSA", "FILTRO", "ATRAS", TFT_DARKCYAN);
+    drawBottomButtons(gfx, _debugPaused ? tr.btnLive : tr.btnPause, tr.btnFilter, tr.btnBack, TFT_DARKCYAN);
 }

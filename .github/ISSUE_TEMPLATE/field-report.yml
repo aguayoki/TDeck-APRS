@@ -1,5 +1,5 @@
-name: Reporte de prueba en terreno (Field Test)
-description: Reportar bugs, saltos GPS, problemas de RF/Wi-Fi, UX o reinicios detectados en el T-Deck Plus.
+name: Reporte de prueba en terreno (ES)
+description: Reportar bugs, saltos GPS, balizas, problemas de RF/Wi-Fi, UX o reinicios en LilyGO T-Deck Plus.
 title: "[Terreno]: "
 labels:
   - field-test
@@ -8,15 +8,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        Gracias por ayudar a probar **TDeck-APRS**. Completa los datos del entorno y adjunta los logs disponibles para poder reproducir el problema rápido.
-        > Antes de publicar, verifica que no incluyas **contraseñas Wi-Fi** ni tu **API Key de Thunderforest** en capturas o archivos adjuntos.
+        Gracias por probar **TDeck-APRS**. Completa los datos del entorno y adjunta los logs disponibles.
+        > Antes de publicar, verifica no incluir **contraseñas Wi-Fi** ni tu **API Key de Thunderforest**.
 
   - type: input
     id: fw_version
     attributes:
       label: Versión de firmware (FW)
-      description: "Versión exacta visible en el splash de arranque, en Debug Log o en la cabecera `# FW=` del log SD."
-      placeholder: "v0.2.0-beta.2  o  0.2.0-dev.YYYYMMDD.g<hash>"
+      description: "Versión exacta visible en el splash, en Debug Log o en `# FW=` del log SD."
+      placeholder: "v0.2.0-beta.4  o  0.2.0-dev.YYYYMMDD.g<hash>"
     validations:
       required: true
 
@@ -24,16 +24,15 @@ body:
     id: area
     attributes:
       label: Área afectada
-      description: Selecciona una o más áreas relacionadas con el reporte.
       multiple: true
       options:
-        - Radio LoRa / CAD / Mic-E
-        - GPS / GNSS / Posición
-        - Mensajería / APSPOT / Bots
+        - Radio LoRa / CAD / Mic-E / Balizas
+        - GPS / GNSS / Velocidad / Posición
+        - Mensajería / Timestamps / APSPOT / Bots
         - Wi-Fi / APRS-IS
-        - Mapas offline / MicroSD
-        - Batería / Energía
-        - UI / Teclado / Trackball / Táctil
+        - Mapas offline / MicroSD / Estudio Web
+        - Batería / Energía / USB
+        - UI / i18n (EN/ES) / Barra superior / Entrada
         - Reinicio anómalo / Crash
     validations:
       required: true
@@ -67,18 +66,27 @@ body:
     attributes:
       label: Modo de posición
       options:
-        - AUTO_PRIO
-        - MANUAL_FIXED
-        - LAST_GPS
+        - AUTO_PRIO (A)
+        - MANUAL_FIXED (M)
+        - LAST_GPS (L)
     validations:
       required: true
+
+  - type: input
+    id: ui_beacon
+    attributes:
+      label: Idioma y config. de baliza (si aplica)
+      description: "Idioma UI (EN/ES), Cmt RF cada N (1/2/3) y campos desactivados (CS/Alt/Tag/Bat)."
+      placeholder: "ES, Cada 3, todos ON"
+    validations:
+      required: false
 
   - type: input
     id: power_hw
     attributes:
       label: Alimentación y hardware
-      description: "Indica batería (mV / %) o USB-C, velocidad GPS (9600 / 38400 / Auto) y si usas tarjeta MicroSD."
-      placeholder: "Ej.: Batería 4020 mV (94%), GPS 38400 bps (Auto), MicroSD OK"
+      description: "Batería (mV / %) o USB-C (en barra muestra USB), baudrate GPS (9600 / 38400 / Auto) y MicroSD."
+      placeholder: "Ej.: Batería 3980 mV (88%), GPS 38400 bps (Auto), MicroSD OK"
     validations:
       required: true
 
@@ -86,12 +94,7 @@ body:
     id: description
     attributes:
       label: Descripción y pasos para reproducir
-      description: Qué estabas haciendo (interior/exterior, en movimiento o fijo), qué ocurrió y qué esperabas que sucediera.
-      placeholder: |
-        1. Encendí el equipo en...
-        2. Cambié a modo...
-        3. Ocurrió: ...
-        Resultado esperado: ...
+      description: Qué hacías (interior/exterior, en movimiento o fijo), qué pasó y qué esperabas.
     validations:
       required: true
 
@@ -100,13 +103,11 @@ body:
     attributes:
       label: Logs / trazas relevantes
       description: |
-        Pega un extracto o arrastra el archivo directamente aquí:
+        Pega un extracto o arrastra archivos:
         - Captura serial (`115200 bps`)
-        - `/debug/auto_XXXX.log`
-        - `/debug/dbg_XXXX.txt`
-        - `/debug/crash_last.txt` o `/debug/prev_rst.txt` (si hubo reset anómalo)
-        También puedes adjuntar tramas vistas en `aprs.fi` o capturas `/screenshots/scr_XXXX.bmp`.
-      placeholder: "[1][SYS] RST:PWRON RAMi:242K PS:7211K ..."
+        - `/debug/auto_XXXX.log` o `/debug/dbg_XXXX.txt`
+        - `/debug/crash_last.txt` (si hubo reset anómalo)
+        - Tramas de `aprs.fi` o capturas `/screenshots/scr_XXXX.bmp`
       render: text
     validations:
       required: false
@@ -116,7 +117,7 @@ body:
     attributes:
       label: Verificación previa
       options:
-        - label: Revisé que el texto y los adjuntos no contengan contraseñas Wi-Fi ni API Keys.
+        - label: Revisé que el texto y adjuntos no incluyan contraseñas Wi-Fi ni API Keys.
           required: true
-        - label: Adjunté o pegué el log serial / archivo `/debug/` correspondiente (si aplica).
+        - label: Adjunté el log serial / `/debug/` correspondiente (si aplica).
           required: false

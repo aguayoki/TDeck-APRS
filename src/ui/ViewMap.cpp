@@ -11,6 +11,7 @@ void UIManager::clearTileAndMissingCache() {
 }
 
 uint16_t* UIManager::getCachedTile(MapLayer layer, uint8_t zoom, int tx, int ty) {
+    if (!_state->sdMounted) return nullptr;
     for (int i = 0; i < 6; i++) {
         if (_tileCache[i].valid &&
             _tileCache[i].layer == layer &&
@@ -111,6 +112,7 @@ void UIManager::drawChevronArrow(TFT_eSprite& gfx, int cx, int cy, float bearing
 }
 
 void UIManager::drawTacticalMapView(TFT_eSprite& gfx) {
+    const UiStrings& tr = uiStr(_state->uiLang);
     double lat = _state->hasValidPosition ? _state->lat : _state->manualLat;
     double lon = _state->hasValidPosition ? _state->lon : _state->manualLon;
 
@@ -180,7 +182,7 @@ void UIManager::drawTacticalMapView(TFT_eSprite& gfx) {
         gfx.setTextDatum(MC_DATUM);
         gfx.setTextSize(1);
         gfx.setTextColor(TFT_YELLOW, 0x10A2);
-        gfx.drawString("Sin tile en SD (WiFi descarga auto)", 160, 110);
+        gfx.drawString(_state->sdMounted ? tr.mapNoTile : tr.mapNoSd, 160, 110);
         gfx.setTextDatum(TL_DATUM);
     }
 
@@ -208,7 +210,7 @@ void UIManager::drawTacticalMapView(TFT_eSprite& gfx) {
     if (fltActive) {
         snprintf(fltHud, sizeof(fltHud), "%s:%u", getStationFilterShortName(), (unsigned)fltCount);
     } else {
-        snprintf(fltHud, sizeof(fltHud), "F:TODAS");
+        snprintf(fltHud, sizeof(fltHud), "%s", tr.mapFltAll);
     }
     gfx.drawString(fltHud, 141, 35);
     gfx.setTextDatum(TL_DATUM);
@@ -216,7 +218,7 @@ void UIManager::drawTacticalMapView(TFT_eSprite& gfx) {
     gfx.fillRect(188, 26, 128, 14, TFT_BLACK);
     gfx.setTextColor(TFT_WHITE, TFT_BLACK);
     gfx.setCursor(192, 29);
-    gfx.print("L:Cpa F:Flt E:GPS");
+    gfx.print(tr.mapHint);
 
     if (_state->hasTarget) {
         char tgtDist[12];
@@ -305,8 +307,21 @@ void UIManager::drawTacticalMapView(TFT_eSprite& gfx) {
                        det.bearingDeg);
 
             gfx.setTextColor(TFT_WHITE, 0x18E3);
-            gfx.setCursor(16, 151);
-            gfx.printf("%.46s", det.comment[0] ? det.comment : "Sin comentario");
+            const char* cTxt = det.comment[0] ? det.comment : tr.noComment;
+            size_t cLen = strlen(cTxt);
+            if (cLen <= 48) {
+                gfx.setCursor(16, 153);
+                gfx.printf("%.48s", cTxt);
+            } else {
+                char ln1[49], ln2[49];
+                size_t l1 = min((size_t)48, cLen);
+                memcpy(ln1, cTxt, l1); ln1[l1] = '\0';
+                size_t remLen = (cLen > l1) ? min((size_t)48, cLen - l1) : 0;
+                memcpy(ln2, cTxt + l1, remLen); ln2[remLen] = '\0';
+                gfx.setCursor(16, 149);
+                gfx.print(ln1);
+                if (remLen > 0) { gfx.setCursor(16, 160); gfx.print(ln2); }
+            }
 
             uint16_t chatBg = det.canMessage ? 0x03E0 : 0x2104;
             uint16_t chatFg = det.canMessage ? TFT_WHITE : TFT_DARKGREY;
@@ -317,14 +332,14 @@ void UIManager::drawTacticalMapView(TFT_eSprite& gfx) {
 
             gfx.setTextDatum(MC_DATUM);
             gfx.setTextColor(chatFg, chatBg);
-            gfx.drawString(det.canMessage ? "CHAT" : "SIN MSG", 61, 185);
+            gfx.drawString(det.canMessage ? tr.mapChatBtn : tr.modalNoMsg, 61, 185);
             gfx.setTextColor(TFT_WHITE, TFT_DARKCYAN);
-            gfx.drawString("TARGET", 160, 185);
+            gfx.drawString(tr.modalTarget, 160, 185);
             gfx.setTextColor(TFT_WHITE, TFT_MAROON);
-            gfx.drawString("CERRAR", 259, 185);
+            gfx.drawString(tr.btnClose, 259, 185);
             gfx.setTextDatum(TL_DATUM);
         }
     }
 
-    drawBottomButtons(gfx, "ZOOM -", "ZOOM +", "ATRAS", 0x2965);
+    drawBottomButtons(gfx, "ZOOM -", "ZOOM +", tr.btnBack, 0x2965);
 }

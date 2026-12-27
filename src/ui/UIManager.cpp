@@ -6,9 +6,7 @@
 #include <SD.h>
 #include <cmath>
 
-const char* const UIManager::kQuickBots[6] = {
-    "CA2RXU-15",
-    "CA3EAP-12",
+const char* const UIManager::kQuickBots[4] = {
     "SMSGTE",
     "WXBOT",
     "WHO-IS",
@@ -53,7 +51,7 @@ bool UIManager::begin(SemaphoreHandle_t spiMutex, SystemState* state,
     ledcAttachPin(TFT_BL_PIN, 0);
     applyBacklight();
 
-    drawBootStatus("Reservando memoria PSRAM...", 15, TFT_CYAN);
+    drawBootStatus(uiStr(_state->uiLang).bootAllocRam, 15, TFT_CYAN);
 
     for (int i = 0; i < 6; i++) {
         _tileCache[i].tx = -1;
@@ -156,7 +154,7 @@ void UIManager::drawBootStatus(const char* stepText, uint8_t progressPct, uint16
 
 void UIManager::captureScreenshotToSd() {
     if (!_state->sdMounted || !_spiMutex || !_useCanvas) {
-        showToast("Requiere MicroSD para captura");
+        showToast(uiStr(_state->uiLang).scrNeedSd);
         return;
     }
 
@@ -225,17 +223,17 @@ void UIManager::captureScreenshotToSd() {
     if (ok) {
         if (_audio) _audio->play(TonePattern::TX_CLICK);
         char toast[36];
-        snprintf(toast, sizeof(toast), "Captura: %s", savedName);
+        snprintf(toast, sizeof(toast), uiStr(_state->uiLang).scrSavedFmt, savedName);
         showToast(toast);
     } else {
-        showToast("Error al guardar captura");
+        showToast(uiStr(_state->uiLang).scrError);
     }
 }
 
 void UIManager::activateSosMode() {
     if (_config->isUnconfiguredCallsign(*_state)) {
         _sosConfirmModal = false;
-        showToast("Configura tu indicativo primero");
+        showToast(uiStr(_state->uiLang).cfgCallFirst);
         return;
     }
     _state->sosActive = true;
@@ -246,7 +244,7 @@ void UIManager::activateSosMode() {
     _transport->sendPositionBeacon(true, nullptr);
     _debugViewActive = false;
     _currentView = ActiveView::MAIN_TRACKER;
-    showToast("EMERGENCIA SOS ACTIVADA");
+    showToast(uiStr(_state->uiLang).sosActivated);
 }
 
 void UIManager::deactivateSosMode() {
@@ -255,7 +253,7 @@ void UIManager::deactivateSosMode() {
     _config->applyOperatingMode(*_state);
     _transport->sendPositionBeacon(true, "EMERGENCY CANCELLED - ALL OK");
     if (_audio) _audio->play(TonePattern::TX_CLICK);
-    showToast("SOS CANCELADO - NORMALIZADO");
+    showToast(uiStr(_state->uiLang).sosCancelled);
 }
 
 void UIManager::drainKeyboardQueue() {
@@ -330,12 +328,13 @@ const char* UIManager::headingToCardinal(float deg) {
 }
 
 const char* UIManager::getOperatingModeName(OperatingMode m) {
+    const UiStrings& tr = uiStr(_state ? _state->uiLang : 1);
     switch (m) {
-        case OperatingMode::WALK:  return "CAMINAR";
-        case OperatingMode::BIKE:  return "BICICLETA";
-        case OperatingMode::DRIVE: return "CONDUCIR";
-        case OperatingMode::FIXED: return "EST. FIJA";
-        default:                   return "CAMINAR";
+        case OperatingMode::WALK:  return tr.modeWalk;
+        case OperatingMode::BIKE:  return tr.modeBike;
+        case OperatingMode::DRIVE: return tr.modeDrive;
+        case OperatingMode::FIXED: return tr.modeFixed;
+        default:                   return tr.modeWalk;
     }
 }
 
@@ -354,7 +353,7 @@ void UIManager::cycleOperatingMode(int delta) {
     _config->save(*_state);
 
     char msg[32];
-    snprintf(msg, sizeof(msg), "Modo: %s", getOperatingModeName(_state->operatingMode));
+    snprintf(msg, sizeof(msg), uiStr(_state->uiLang).toastModeFmt, getOperatingModeName(_state->operatingMode));
     showToast(msg);
 }
 
@@ -364,18 +363,18 @@ void UIManager::applyTransportMode(TransportMode mode) {
     if (mode == TransportMode::LORA_ONLY) {
         if (!_state->loraEnabled) _transport->setLoraPower(true);
         if (_state->wifiEnabled) _transport->setWifiPower(false);
-        showToast("SOLO RF (WiFi OFF)");
+        showToast(uiStr(_state->uiLang).toastRfOnly);
     } else if (mode == TransportMode::RF_WIFI_MAP) {
         if (!_state->loraEnabled) _transport->setLoraPower(true);
         if (!_state->wifiEnabled) _transport->setWifiPower(true);
-        showToast("HYB RF (WiFi solo mapas)");
+        showToast(uiStr(_state->uiLang).toastHybRfMap);
     } else if (mode == TransportMode::AUTO_HYBRID) {
         if (!_state->loraEnabled) _transport->setLoraPower(true);
         if (!_state->wifiEnabled) _transport->setWifiPower(true);
-        showToast("HIBRIDO (IS + fb RF)");
+        showToast(uiStr(_state->uiLang).toastHybrid);
     } else {
         if (!_state->wifiEnabled) _transport->setWifiPower(true);
-        showToast(_state->loraEnabled ? "APRS-IS (LoRa RX ON)" : "APRS-IS (LoRa SLEEP)");
+        showToast(_state->loraEnabled ? uiStr(_state->uiLang).toastIsLoraOn : uiStr(_state->uiLang).toastIsLoraSleep);
     }
 
     _config->save(*_state);
@@ -892,7 +891,8 @@ void UIManager::drawStationActionModal(TFT_eSprite& gfx) {
     gfx.setTextColor(TFT_YELLOW, 0x18E3);
     gfx.drawString(_modalStation.callsign, 160, 91);
 
-    const char* optLabels[3] = {"MENSAJE", "TARGET", "MAPA"};
+    const UiStrings& tr = uiStr(_state->uiLang);
+    const char* optLabels[3] = {tr.modalMsg, tr.modalTarget, tr.modalMap};
     uint16_t activeCols[3] = {0x03E0, TFT_DARKCYAN, TFT_PURPLE};
 
     for (int i = 0; i < 3; i++) {
@@ -901,7 +901,7 @@ void UIManager::drawStationActionModal(TFT_eSprite& gfx) {
         bool isFocused = (!isChatDisabled && _stationActionOption == i);
         uint16_t col = isChatDisabled ? 0x2104 : (isFocused ? activeCols[i] : TFT_DARKGREY);
         uint16_t txtCol = isChatDisabled ? TFT_DARKGREY : TFT_WHITE;
-        const char* lbl = isChatDisabled ? "SIN MSG" : optLabels[i];
+        const char* lbl = isChatDisabled ? tr.modalNoMsg : optLabels[i];
 
         gfx.fillRoundRect(bx, 112, 92, 40, 5, col);
         if (isFocused) {
@@ -923,12 +923,13 @@ void UIManager::drawSosConfirmModal(TFT_eSprite& gfx) {
     gfx.setTextDatum(MC_DATUM);
     gfx.setTextSize(2);
     gfx.setTextColor(TFT_RED, 0x2000);
-    gfx.drawString("EMERGENCIA APRS SOS", 160, 74);
+    const UiStrings& tr = uiStr(_state->uiLang);
+    gfx.drawString(tr.sosTitle, 160, 74);
 
     gfx.setTextSize(1);
     gfx.setTextColor(TFT_WHITE, 0x2000);
-    gfx.drawString("Transmitira baliza EMERGENCY cada 60s", 160, 95);
-    gfx.drawString("por LoRa UHF (WIDE1-1,WIDE2-1) y APRS-IS.", 160, 108);
+    gfx.drawString(tr.sosLine1, 160, 95);
+    gfx.drawString(tr.sosLine2, 160, 108);
 
     uint16_t c0 = (_sosConfirmOption == 0) ? 0x5AEB : TFT_DARKGREY;
     uint16_t c1 = (_sosConfirmOption == 1) ? TFT_RED : TFT_MAROON;
@@ -940,9 +941,9 @@ void UIManager::drawSosConfirmModal(TFT_eSprite& gfx) {
     }
 
     gfx.setTextColor(TFT_WHITE, c0);
-    gfx.drawString("CANCELAR", 86, 143);
+    gfx.drawString(tr.sosCancelBtn, 86, 143);
     gfx.setTextColor(TFT_WHITE, c1);
-    gfx.drawString("ACTIVAR SOS", 234, 143);
+    gfx.drawString(tr.sosConfirmBtn, 234, 143);
     gfx.setTextDatum(TL_DATUM);
 }
 
@@ -953,7 +954,8 @@ void UIManager::drawNewChatModal(TFT_eSprite& gfx) {
     gfx.setTextDatum(MC_DATUM);
     gfx.setTextSize(1);
     gfx.setTextColor(TFT_YELLOW, 0x18E3);
-    gfx.drawString("NUEVO CHAT / SELECCIONAR BOT", 160, 35);
+    const UiStrings& tr = uiStr(_state->uiLang);
+    gfx.drawString(tr.newChatTitle, 160, 35);
     gfx.setTextDatum(TL_DATUM);
 
     for (int i = 0; i < kNewChatItemCount; i++) {
@@ -965,15 +967,19 @@ void UIManager::drawNewChatModal(TFT_eSprite& gfx) {
         if (i < kQuickBotCount) {
             gfx.setTextColor(TFT_WHITE, bg);
             gfx.print(kQuickBots[i]);
+        } else if (i == kCa2rxuPresetIdx || i == kCa3eapPresetIdx) {
+            const char* botCall = (i == kCa2rxuPresetIdx) ? "CA2RXU-15" : "CA3EAP-12";
+            gfx.setTextColor(TFT_CYAN, bg);
+            gfx.printf(tr.newChatBotHelpFmt, botCall);
         } else if (i == kAprsThursdayPresetIdx) {
             gfx.setTextColor(TFT_CYAN, bg);
             gfx.print("* APRSThursday (HOTG -> ANSRVR)");
         } else if (i == kApSpotPresetIdx) {
             gfx.setTextColor(TFT_CYAN, bg);
-            gfx.print("* APSPOT (Spot POTA/SOTA/WWFF)");
+            gfx.print(tr.newChatApSpot);
         } else {
             gfx.setTextColor(TFT_YELLOW, bg);
-            gfx.print("+ ESCRIBIR INDICATIVO LIBRE...");
+            gfx.print(tr.newChatCustom);
         }
     }
 }
@@ -986,7 +992,7 @@ void UIManager::drawWifiScanModal(TFT_eSprite& gfx) {
     gfx.setTextSize(1);
     gfx.setTextColor(TFT_YELLOW, 0x18E3);
     char hdr[44];
-    snprintf(hdr, sizeof(hdr), "REDES WIFI -> GUARDAR EN SLOT %u (< >)", _wifiTargetSlot + 1);
+    snprintf(hdr, sizeof(hdr), uiStr(_state->uiLang).wifiModalHdrFmt, _wifiTargetSlot + 1);
     gfx.drawString(hdr, 160, 35);
     gfx.setTextDatum(TL_DATUM);
 

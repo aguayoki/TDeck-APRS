@@ -9,6 +9,7 @@ public:
     static constexpr uint8_t kLoRaPowerCount  = 4;
     static constexpr uint8_t kAprsPathCount   = 2;
     static constexpr uint8_t kAprsServerCount = 4;
+    static constexpr uint8_t kBeaconEveryNMax = 3;
 
     void load(SystemState& state);
     void save(const SystemState& state);
@@ -28,6 +29,7 @@ public:
     const char* getAprsPath(uint8_t idx);
     const char* getAprsPathLabel(uint8_t idx);
     const char* getAprsIsServer(uint8_t idx);
+    static uint8_t getMaxCommentLen(uint8_t beaconFieldsMask);
 
     // Conversión bidireccional Coordenadas <-> Maidenhead (6 caracteres)
     void latLonToMaidenhead(double lat, double lon, char* out7);

@@ -73,7 +73,7 @@ enum class MapLayer : uint8_t {
 
 struct StationInfo {
     char callsign[12];
-    char comment[48];
+    char comment[80]; // 79 visible chars (avoids clipping V/USB/[MAN] on RX)
     char symbol;
     double lat;
     double lon;
@@ -186,13 +186,15 @@ struct SystemState {
     char baseCallsign[12];
     char activeCallsign[12];
     char activeSymbol;
-    char aprsComment[44];
+    char aprsComment[68]; // up to 67 chars when optional beacon fields are OFF
     uint16_t aprsPasscode;
 
     uint8_t loraFreqIdx;     // 0=433.775 R1/R2/R3, 1=433.900 R1/Alt1, 2=432.500 UHF Alt, 3=434.855 UHF Alt2
     uint8_t loraRegionIdx;   // 0=ITU R1 (EU/AF), 1=ITU R2 (Americas), 2=ITU R3 (APAC), 3=CUSTOM 70cm
     float loraCustomFreqMhz; // 420.000..450.000 MHz (usada cuando loraRegionIdx == 3)
-    uint8_t uiLang;          // 0=ES, 1=EN (preparacion i18n)
+    uint8_t uiLang;              // 0=ES, 1=EN (default 1=EN)
+    uint8_t beaconFieldsMask;    // BCN_FLD_* bitmask (default 0x0F)
+    uint8_t beaconCommentEveryN; // 1..3 full comment interval on RF (default 3)
     uint8_t loraPowerIdx;    // 0=10dBm Eco, 1=14dBm Medio, 2=17dBm Alto, 3=22dBm Max (radioaficionados)
     uint8_t aprsPathIdx;     // 0=WIDE1-1 (Std), 1=WIDE1-1,WIDE2-1 (Rural)
     uint8_t aprsIsServerIdx; // 0=rotate, 1=southamerica, 2=noam, 3=euro
